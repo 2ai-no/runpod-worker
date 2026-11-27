@@ -1,0 +1,2 @@
+# The contract suite deliberately has no torch, transformers or RunPod dependency.
+Pillow==11.3.0

@@ -2,7 +2,7 @@
 
 Denne pakken er worker-koden til [Hjemarkiv](https://hjemarkiv-jorgen.fey-zebra-3253.chatgpt.site). Den analyserer én kopi av ett bilde og foreslår synlige gjenstander. Appen henter resultatet til samme bildejobb gjennom RunPods status-API. Hold Bildeanalyse åpen til resultatet er lagret. Forslagene må gjennomgås før de blir registrert som eiendeler.
 
-**Leveransestatus:** Python-kode, Docker-oppskrift, låste hovedavhengigheter og CPU-kontrakttester er laget. De 23 kontrakttestene er kjørt med syntetiske bilder og simulert nettverk. Docker-image, modellvekter, GPU-inferens, ekte RunPod-endepunkt og modellens treffsikkerhet er **ikke** testet her. Ingen RunPod-konto er åpnet og ingen kreditt er brukt av denne leveransen.
+**Leveransestatus:** Feilplassert kildekode er rettet: `contract.py` inneholder nå kontraktmodulen, og `Dockerfile` er en faktisk byggeoppskrift. Alle 23 CPU-kontrakttester passerer lokalt på Windows ARM64 med Python 3.13 og Pillow 11.3.0, med syntetiske bilder og simulert nettverk. Containeren bruker Python 3.11 og kjører testene ved bygging. Docker er ikke installert i det lokale testmiljøet; Docker-image, modellvekter, GPU-inferens, ekte RunPod-endepunkt og modellens treffsikkerhet er derfor **ikke** testet her. Ingen RunPod-konto er åpnet og ingen kreditt er brukt av denne rettingen.
 
 ## Hva pipelinen gjør
 
@@ -22,6 +22,8 @@ En RunPod API-nøkkel gir tilgang til kontoen din. Den oppretter ikke et GPU-end
 ### 1. Bygg og last opp containeren
 
 Dette krever Docker og et containerregister du kontrollerer. Fra mappen `runpod-worker`:
+
+Bygget kjører først CPU-kontrakttestene, installerer PyTorch 2.7.1 og torchvision 0.22.1 med CUDA 12.6, kontrollerer avhengigheter med `pip check` og sjekker at modellklassene kan importeres. Modellene lastes ikke inn på GPU under bygging. `.dockerignore` begrenser byggekonteksten til kildekode, tester og avhengighetsfiler.
 
 ```bash
 docker build --platform linux/amd64 --build-arg BAKE_MODELS=1 -t DITT_REGISTER/hjemarkiv-vision:v1 .
@@ -160,9 +162,27 @@ Et vellykket handler-svar har hele denne kontrakten, med maksimalt 80 forslag:
 
 ## Testene som følger med
 
+I VS Code på Windows, kjør fra prosjektmappen i PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-test.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Velg `.venv\Scripts\python.exe` som Python-tolk i VS Code. Aktivering av miljøet er ikke nødvendig med kommandoene over. `.venv`, Python-cache, lokale `.env`-filer og modellvekter ignoreres av Git.
+
+På Linux/macOS, med et aktivert virtuelt miljø:
+
 ```bash
 python -m pip install -r requirements-test.txt
 python -m unittest discover -s tests -v
+```
+
+Med Docker kan du også teste i containerens Python 3.11-miljø uten GPU, PyTorch eller modellnedlasting:
+
+```bash
+docker build --platform linux/amd64 --target tests -t hjemarkiv-vision-tests .
 ```
 
 Dette kjører med CPU og Pillow. Testene laster ingen modellvekter, starter ingen Docker/GPU-container, kontakter ingen Site og bruker ingen RunPod-kreditt. De kontrollerer blant annet MIME/base64, bildestørrelse, identifikatorer, modellnavn, JSON-parsing, rammekoordinater, overlappende deteksjoner, at OCR fra én forekomst ikke kopieres til andre, callback-adresse, redirect-avslag, begrenset retry, sensitiv feilmeldingsfiltrering og terminering ved tidsgrense.

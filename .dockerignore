@@ -1,0 +1,12 @@
+# Only worker source and dependency files belong in the build context.
+**
+!Dockerfile
+!.dockerignore
+!requirements.txt
+!requirements-test.txt
+!contract.py
+!engine.py
+!handler.py
+!download_models.py
+!tests/
+!tests/test_*.py

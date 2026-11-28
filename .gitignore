@@ -10,3 +10,5 @@ models/
 *.safetensors
 *.pt
 *.pth
+build-info.json
+dist/

@@ -1,8 +1,10 @@
 # Sakora – én bildeanalyse per RunPod-jobb
 
-Denne pakken er worker-koden til [Sakora](https://sakora.no). Den analyserer én kopi av ett bilde og foreslår synlige gjenstander. Appen henter resultatet til samme bildejobb gjennom RunPods status-API. Hold Bildeanalyse åpen til resultatet er lagret. Forslagene må gjennomgås før de blir registrert som eiendeler.
+Denne pakken er worker-koden til [Sakora](https://sakora.no). Den analyserer én kopi av ett bilde og foreslår synlige gjenstander. Resultatet lagres på samme bildejobb via callback, med RunPods status-API som reserve. Ved polling må Bildeanalyse holdes åpen til resultatet er lagret. Forslagene må gjennomgås før de blir registrert som eiendeler.
 
-**Leveransestatus:** Worker-koden er synkronisert med Sakora og bruker `sakora-vision-v1`, `SAKORA_*` og `X-Sakora-Job-Token`. CPU-kontrakttestene bruker syntetiske bilder og simulert nettverk. Det separate Docker-oppsettet er beholdt: runtime-bygget avhenger av teststeget og kontrollerer avhengigheter og modellimporter. Docker-image, modellvekter, GPU-inferens, ekte RunPod-endepunkt og modellens treffsikkerhet er ikke verifisert av denne synkroniseringen.
+**Sakora-styrt deploy:** Worker-siden er tilrettelagt for `sakora.runpod-deploy.v1`, med maskinlesbar oppskrift, Cloudflare-callback i containeren, CPU-CI og separat workflow for signert image/releasekandidat. Se [integrasjons- og releaseveiledningen](deployment/README.md). Sakoras deploytjeneste og admin-UI må konsumere denne leveransen; de implementeres i Sakora-repoet.
+
+**Leveransestatus:** Bildekontrakten er fortsatt `sakora-vision-v1`, `SAKORA_*` og `X-Sakora-Job-Token`. CPU-testene bruker syntetiske bilder og simulert nettverk. Et publisert image og en vellykket GPU-test må dokumenteres separat. Kode og metadata alene er ikke en GPU-verifisert release. Sakoras vendorkopi/zip synkroniseres eksplisitt til en valgt worker-commit.
 
 ## Hva pipelinen gjør
 
@@ -17,7 +19,7 @@ Ved flere like objekter arves ikke merke, modell eller OCR-tekst fra én nabo ti
 
 ## Koble til appen
 
-En RunPod API-nøkkel gir tilgang til kontoen din. Den oppretter ikke et GPU-endepunkt alene. Opprett først en **queue-based Serverless endpoint** med Docker-image bygget fra denne mappen.
+Sakoras backend kan opprette et **queue-based Serverless endpoint** via RunPod API med et godkjent image fra dette repoet. GPU, workergrenser og timeout settes i endpoint-requesten; Dockerfile definerer runtime, modeller og startkommando. For den administrerte flyten brukes [releaseveiledningen](deployment/README.md). Under følger den manuelle tilkoblingsveien.
 
 ### 1. Bygg og last opp containeren
 
@@ -38,7 +40,7 @@ Vektene lastes før workeren begynner å hente jobber. Den første modellinnlast
 
 Velg `2ai-no/runpod-worker`, branchen `main`, Dockerfile-stien `/Dockerfile` og typen **Queue**. Dockerfile starter `handler.py`, som kaller `runpod.serverless.start({"handler": handler})` fra `main()`. En advarsel fra kildekodedeteksjonen dokumenterer ikke om containeren kan starte; kontroller byggeloggen og faktisk worker-oppstart.
 
-For direkte Cloudflare-callback settes `SAKORA_CALLBACK_MODE=cloudflare` og `SAKORA_ORIGIN=https://sakora.no` i endpointets runtime. Appen og workeren må begge bruke `sakora-vision-v1`.
+Containeren setter allerede `SAKORA_CALLBACK_MODE=cloudflare` og `SAKORA_ORIGIN=https://sakora.no`. Appen og workeren må begge bruke `sakora-vision-v1`. En annen origin krever en eksplisitt, servergodkjent runtime-konfigurasjon.
 
 ### 2. RunPod-innstillinger
 
@@ -46,12 +48,14 @@ Bruk containeren som image i et vanlig Serverless queue-endepunkt, med standard 
 
 | Innstilling | Startverdi |
 | --- | --- |
-| GPU | 48 GB VRAM som utgangspunkt for første reelle måling |
+| GPU | 48 GB VRAM, kompatibel med cu126; se `deployment/worker.json` |
 | Active/min workers | **0** |
 | Max workers | **1** |
 | Samtidige jobber i workeren | **1** |
 | Idle timeout | 5 sekunder |
-| Container disk | Minst 40 GB, tilpass container og cache |
+| Container disk | Minst 50 GB, tilpass container og cache |
+| Initialization timeout | 1200 sekunder |
+| FlashBoot | OFF i Sakora-oppskrift v1 |
 | Job execution timeout | 180 sekunder |
 | Job TTL | 3 600 000 ms / 1 time |
 | Worker timeout | 145 sekunder, se miljøvariabler under |
@@ -63,7 +67,7 @@ Bruk containeren som image i et vanlig Serverless queue-endepunkt, med standard 
 | Variabel | Standard | Virkning |
 | --- | --- | --- |
 | `SAKORA_ORIGIN` | `https://sakora.no` | Eneste tillatte mottaker av callback-legitimasjon. Ingen avsluttende skråstrek. |
-| `SAKORA_CALLBACK_MODE` | `sites` | `sites` krever Site-token; `cloudflare` bruker kun jobbtoken og krever eksplisitt `SAKORA_ORIGIN`. |
+| `SAKORA_CALLBACK_MODE` | `cloudflare` i Docker; `sites` ved direkte Python-kjøring | `sites` krever Site-token; `cloudflare` bruker kun jobbtoken og krever eksplisitt `SAKORA_ORIGIN`. |
 | `SAKORA_SITE_ACCESS_TOKEN` | Ikke satt | Valgfri eksisterende Site-tjenestetilgang, kun som runtime-secret ved særskilt callback-oppsett. Trengs ikke for vanlig polling. |
 | `ENABLE_GROUNDING` | `1` | Sett `0` for bare Qwen-beskrivelser, uten rammer eller detektorskårer. |
 | `ENABLE_TILES` | `0` | Sett `1` for fire overlappende delbilder i tillegg til hele bildet hos detektoren. |
@@ -96,13 +100,13 @@ API-nøkkelen skal ikke kopieres inn i kildekoden eller i chat. Workeren trenger
 
 ## Hva skjer når fanen lukkes?
 
-**Standardoppsettet bruker polling.** En startet RunPod-jobb kan fortsette når fanen lukkes, men resultatet blir da ikke automatisk lagret i Sakora. Hold Bildeanalyse åpen til appen har hentet resultatet, eller åpne den igjen mens RunPod-resultatet fortsatt finnes. Nye jobber i appens kø blir ikke automatisk startet av denne workeren. Oppstart av nye jobber styres av appens aktive kø.
+**Docker-oppsettet bruker Cloudflare-callback når appen sender en gyldig callback.** Da kan en startet jobb lagres selv om fanen lukkes. Uten callback, eller ved leveringsfeil, må appen hente resultatet via polling. Hold da Bildeanalyse åpen til resultatet er lagret, eller åpne den igjen mens RunPod-resultatet fortsatt finnes. Nye jobber i appens kø blir ikke automatisk startet av denne workeren; varig orkestrering tilhører Sakoras backend.
 
 RunPod dokumenterer 30 minutters resultatlagring for asynkrone `/run`-jobber etter at de er ferdige; dette er forskjellig fra jobbenes TTL. Resultater som appen allerede har hentet, er lagret i Sakora.
 
 ### Valgfri callback
 
-For direkte Cloudflare settes `SAKORA_CALLBACK_MODE=cloudflare` og `SAKORA_ORIGIN` til appens eksakte HTTPS-origin. Da brukes kun jobbtokenet, og et eventuelt Site-token sendes aldri. I standardmodusen `sites` er callback kun aktiv når en operatør har konfigurert en gyldig, eksisterende Site-tjenestetilgang som RunPod runtime-secret `SAKORA_SITE_ACCESS_TOKEN`. Denne pakken oppretter, henter eller inneholder ingen slik tilgang. Ikke hent den fra et modellresultat eller legg den i en jobb-body. Workeren avviser `site_access_token` i input.
+For direkte Cloudflare settes `SAKORA_CALLBACK_MODE=cloudflare` og `SAKORA_ORIGIN` til appens eksakte HTTPS-origin; Dockerfile gjør dette for `https://sakora.no`. Da brukes kun jobbtokenet, og et eventuelt Site-token sendes aldri. I legacy-modusen `sites` er callback kun aktiv når en operatør har konfigurert en gyldig, eksisterende Site-tjenestetilgang som RunPod runtime-secret `SAKORA_SITE_ACCESS_TOKEN`. Denne pakken oppretter, henter eller inneholder ingen slik tilgang. Ikke hent den fra et modellresultat eller legg den i en jobb-body. Workeren avviser `site_access_token` i input.
 
 Med denne konfigurasjonen kan en allerede startet jobb lagres via callback selv om fanen lukkes. Callback prøves maksimalt tre ganger for sluttresultatet, med korte nettverkstidsgrenser. Redirects følges aldri. I Sites-modus foretas ingen callback-nettverkskall uten runtime-secret; et vanlig analyseresultat returneres med en tydelig påminnelse om polling. Leveringsfeil gir også en advarsel, og appen kan fortsatt hente resultatet fra RunPod.
 

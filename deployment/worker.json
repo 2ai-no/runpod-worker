@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "sakora.worker-release.v1",
+  "deploymentContractVersion": "sakora.runpod-deploy.v1",
+  "sourceRepository": "https://github.com/2ai-no/runpod-worker",
+  "workerContractVersion": "sakora-vision-v1",
+  "pipelineVersion": "sakora-vision-v1",
+  "platform": "linux/amd64",
+  "minCudaVersion": "12.6",
+  "supportedComputeCapabilities": ["8.0", "8.6", "8.9", "9.0"],
+  "minimumVramGb": 48,
+  "minimumDiskGb": 50,
+  "modelRevisions": [
+    {"repository": "Qwen/Qwen3-VL-8B-Instruct", "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b"},
+    {"repository": "IDEA-Research/grounding-dino-base", "revision": "12bdfa3120f3e7ec7b434d90674b3396eccf88eb"}
+  ],
+  "recipe": {
+    "recipeId": "sakora-queue-cu126-48gb-v1",
+    "revision": 1,
+    "type": "QUEUE",
+    "gpuCount": 1,
+    "minCudaVersion": "12.6",
+    "minimumVramGb": 48,
+    "containerDiskGb": 50,
+    "createWorkers": {"min": 0, "max": 0},
+    "servingWorkers": {"min": 0, "max": 1},
+    "idleTimeoutSeconds": 5,
+    "initTimeoutSeconds": 1200,
+    "executionTimeoutMs": 180000,
+    "jobTtlMs": 3600000,
+    "queueDelaySeconds": 4,
+    "flashboot": "OFF"
+  },
+  "runtimeEnvironment": {
+    "SAKORA_CALLBACK_MODE": "cloudflare",
+    "SAKORA_ORIGIN": "https://sakora.no",
+    "ENABLE_GROUNDING": "1",
+    "ENABLE_TILES": "0",
+    "VERIFY_CROPS_MAX": "2",
+    "MAX_NEW_TOKENS": "3072",
+    "BOX_THRESHOLD_PERCENT": "35",
+    "WORKER_TIMEOUT_SECONDS": "145",
+    "MODEL_STARTUP_TIMEOUT_SECONDS": "900"
+  },
+  "concurrency": 1,
+  "ports": [],
+  "commandOverride": null,
+  "deploymentMarkers": ["SAKORA_INSTALLATION_ID", "SAKORA_DEPLOY_OPERATION_ID", "SAKORA_DEPLOY_PLAN_HASH"]
+}

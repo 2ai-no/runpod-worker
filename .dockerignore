@@ -8,5 +8,11 @@
 !engine.py
 !handler.py
 !download_models.py
+!deployment.py
+!deployment/
+!deployment/worker.json
+!scripts/
+!scripts/*.py
+!LICENSE_NOTES.md
 !tests/
 !tests/test_*.py

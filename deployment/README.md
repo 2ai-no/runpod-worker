@@ -95,12 +95,16 @@ Registry-tilgang gis med jobbens `GITHUB_TOKEN`, attestasjon med OIDC.
 Før første publisering:
 
 1. Opprett GitHub environment `worker-release` med passende branch-beskyttelse.
-2. Sett repo-variabelen `SAKORA_RELEASE_RUNNER` til en JSON-streng
-   for en større Linux x64-runner, eller en JSON-liste med isolerte runner-labels.
-   Eksempel: `"navn-paa-stor-hosted-runner"`. Runneren trenger Docker, gh,
-   nettverk til GHCR/PyPI/Hugging Face og minst 100 GiB ledig på workspace og
-   Docker-disken. Standard `ubuntu-latest` vil normalt stoppe i diskkontrollen.
-   Bruk en ren, kortlivet runner; ikke en runner som også håndterer ubetrodde PR-er.
+2. Standardvalget er en kortlivet `ubuntu-latest`-runner. Workflowen fjerner
+   ubrukte Android/.NET/Haskell/Boost/PowerShell-verktøy bare på GitHub-hostede
+   Linux-VM-er og krever deretter minst 60 GiB ledig både på workspace og
+   Docker-disken. Faktisk ledig/total disk logges; utilstrekkelig kapasitet stopper
+   før bygg og publisering. Grensen er et planleggingskrav, ikke målt toppforbruk.
+   Et større bygg må fortsatt bruke en større runner dersom standardrunneren feiler.
+   Sett da `SAKORA_RELEASE_RUNNER` til en JSON-streng for en større Linux x64-runner
+   eller en JSON-liste med isolerte runner-labels, f.eks. `"navn-paa-stor-hosted-runner"`.
+   Runneren trenger Docker, gh og nettverk til GHCR/PyPI/Hugging Face. Bruk en ren,
+   kortlivet runner; ikke en runner som også håndterer ubetrodde PR-er.
 3. Kontroller at organisasjonen tillater GHCR-publisering og attestasjoner.
    Et privat image krever at RunPod har en separat, eksisterende registry-binding
    med kun pull-tilgang. Workflowen endrer ikke pakkens synlighet.
@@ -109,6 +113,10 @@ Før første publisering:
 
 Bygget kjører også `pip check`, importsjekk, processor-cachekontroll og inspeksjon
 av den publiserte containeren uten nettverk/GPU. Ingen GPU-jobb kjøres i workflowen.
+Xet-nedlastingscache er deaktivert under baking; de låste modellfilene er uendret.
+Etter push tømmes denne jobbens egen BuildKit-cache før imaget trekkes tilbake
+til Docker for verifisering. Dermed beholdes ikke begge store kopier samtidig.
+Oppryddingen i systemverktøy kjøres aldri på self-hosted runners.
 Hvis attestasjon feiler etter push, finnes et ubekreftet image, men ingen ferdig
 releasekandidat. Ikke adopter imaget via en tag som om resten av jobben lyktes.
 Arkiver kandidat og attestasjoner varig ved opptak; Actions-artifaktet beholdes i

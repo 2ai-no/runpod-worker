@@ -61,7 +61,7 @@ LABEL org.opencontainers.image.source="https://github.com/2ai-no/runpod-worker" 
 RUN mkdir -p "$HF_HOME" \
     && case "$BAKE_MODELS" in \
         0) ;; \
-        1) python download_models.py ;; \
+        1) HF_HUB_DISABLE_XET=1 python download_models.py ;; \
         *) echo 'BAKE_MODELS must be 0 or 1' >&2; exit 1 ;; \
     esac
 RUN python -c "import json,os,re; commit=os.environ.get('SOURCE_COMMIT',''); assert not commit or re.fullmatch('[0-9a-f]{40}',commit); json.dump({'sourceCommit':commit or None,'modelsBaked':os.environ['BAKE_MODELS']=='1'},open('build-info.json','w'))"

@@ -11,10 +11,10 @@ jobs:
     # Publishing is never triggered by PR code or by an arbitrary branch.
     if: github.repository == '2ai-no/runpod-worker' && github.ref == 'refs/heads/main'
     environment: worker-release
-    # Linux x64 with Docker, gh and >=100 GiB free after hosted-runner cleanup.
+    # Framework-only image; no Hugging Face model downloads during the build.
     # JSON may be a larger hosted runner label or an isolated runner label list.
     runs-on: ${{ fromJSON(vars.SAKORA_RELEASE_RUNNER || '"ubuntu-latest"') }}
-    timeout-minutes: 180
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -56,8 +56,8 @@ jobs:
           for path in sys.argv[1:]:
               usage = shutil.disk_usage(path)
               print(f'{path}: free={usage.free / 1024**3:.1f} GiB, total={usage.total / 1024**3:.1f} GiB', flush=True)
-              if usage.free < 100 * 1024**3:
-                  raise SystemExit('Baked release needs >=100 GiB free after cleanup; configure SAKORA_RELEASE_RUNNER.')
+              if usage.free < 40 * 1024**3:
+                  raise SystemExit('Framework build needs >=40 GiB free after cleanup; configure SAKORA_RELEASE_RUNNER.')
           PY
       - name: CPU contract tests
         run: |
@@ -80,7 +80,7 @@ jobs:
           # Unique attempt tag is informational. Consumers MUST use the digest.
           tags: ${{ env.IMAGE_NAME }}:build-${{ github.run_id }}-${{ github.run_attempt }}
           build-args: |
-            BAKE_MODELS=1
+            BAKE_MODELS=0
             SOURCE_COMMIT=${{ github.sha }}
           provenance: mode=max
           sbom: true
@@ -100,15 +100,18 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           docker pull "$IMAGE_NAME@$IMAGE_DIGEST"
+          docker image inspect "$IMAGE_NAME@$IMAGE_DIGEST" --format '{{.Size}}' > dist/image-size-bytes.txt
+          python -c "from pathlib import Path; size=int(Path('dist/image-size-bytes.txt').read_text()); print(f'Uncompressed image bytes: {size}'); assert size < 14000000000, 'Image too large for the 20-GB runtime recipe'"
           docker run --rm --network none "$IMAGE_NAME@$IMAGE_DIGEST" python -m pip check
           docker run --rm --network none "$IMAGE_NAME@$IMAGE_DIGEST" python handler.py --describe > dist/worker-description.json
           python - <<'PY'
           import json, os
           from deployment import descriptor
           data = json.load(open('dist/worker-description.json'))
-          assert data.pop('build') == {'sourceCommit': os.environ['GITHUB_SHA'], 'modelsBaked': True}
+          assert data.pop('build') == {'sourceCommit': os.environ['GITHUB_SHA'], 'modelsBaked': False}
           assert data == descriptor()
           PY
+          docker run --rm --network none "$IMAGE_NAME@$IMAGE_DIGEST" python -c "from pathlib import Path; assert not any(Path('/opt/models').rglob('*.safetensors'))"
       - name: Attest image
         id: attest
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3

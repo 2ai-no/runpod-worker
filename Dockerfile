@@ -6,6 +6,7 @@ ENV PYTHONUNBUFFERED=1 \
     HF_HOME=/opt/models \
     HF_HUB_DISABLE_TELEMETRY=1 \
     HF_HUB_DISABLE_PROGRESS_BARS=1 \
+    HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
     TOKENIZERS_PARALLELISM=false \
     RUNPOD_DEBUG_LEVEL=ERROR
 
@@ -36,7 +37,9 @@ ENV NVIDIA_VISIBLE_DEVICES=all \
     MAX_NEW_TOKENS=3072 \
     BOX_THRESHOLD_PERCENT=35 \
     WORKER_TIMEOUT_SECONDS=145 \
-    MODEL_STARTUP_TIMEOUT_SECONDS=900
+    MODEL_STARTUP_TIMEOUT_SECONDS=300 \
+    SAKORA_MODEL_DELIVERY=runpod \
+    RUNPOD_MODEL_CACHE=/runpod-volume/huggingface-cache/hub
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
@@ -59,11 +62,7 @@ ARG SOURCE_COMMIT
 LABEL org.opencontainers.image.source="https://github.com/2ai-no/runpod-worker" \
       org.opencontainers.image.revision=$SOURCE_COMMIT
 RUN mkdir -p "$HF_HOME" \
-    && case "$BAKE_MODELS" in \
-        0) ;; \
-        1) HF_HUB_DISABLE_XET=1 python download_models.py ;; \
-        *) echo 'BAKE_MODELS must be 0 or 1' >&2; exit 1 ;; \
-    esac
+    && test "$BAKE_MODELS" = 0
 RUN python -c "import json,os,re; commit=os.environ.get('SOURCE_COMMIT',''); assert not commit or re.fullmatch('[0-9a-f]{40}',commit); json.dump({'sourceCommit':commit or None,'modelsBaked':os.environ['BAKE_MODELS']=='1'},open('build-info.json','w'))"
 RUN python handler.py --describe
 

@@ -17,3 +17,11 @@ The app's deployment API, credentials, approval and orchestration live in
 - Keep Sakora's vendor/zip sync explicit; do not overwrite it silently.
 - Do not delegate unless requested. The Sakora project requests GPT-6.1 Terra
   for its VS Code agents; do not change the user's model settings here.
+
+## Learnings
+
+Managed images contain the framework and worker, not model weights. Configure
+Runpod's one cached-model slot for the exact Qwen revision and use the separate
+writable HF cache for DINO; FlashBoot alone does not populate either cache.
+Never select an arbitrary snapshot or silently download Qwen on a paid worker
+when its required provider cache is absent; see deployment/README.md.

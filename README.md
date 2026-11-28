@@ -28,11 +28,23 @@ Dette krever Docker og et containerregister du kontrollerer. Fra mappen `runpod-
 Bygget kjører først CPU-kontrakttestene, installerer PyTorch 2.7.1 og torchvision 0.22.1 med CUDA 12.6, kontrollerer avhengigheter med `pip check` og sjekker at modellklassene kan importeres. Modellene lastes ikke inn på GPU under bygging. `.dockerignore` begrenser byggekonteksten til kildekode, tester og avhengighetsfiler.
 
 ```bash
-docker build --platform linux/amd64 --build-arg BAKE_MODELS=1 -t DITT_REGISTER/sakora-vision:v1 .
+docker build --platform linux/amd64 --build-arg BAKE_MODELS=0 -t DITT_REGISTER/sakora-vision:v1 .
 docker push DITT_REGISTER/sakora-vision:v1
 ```
 
-Erstatt `DITT_REGISTER` med ditt faktiske register. `BAKE_MODELS=1` laster de låste modellrevisjonene under byggingen, omtrent 18–19 GB med modellfiler, og legger dem i containeren. Det reduserer behovet for å laste ned hele modellen ved betalt oppstart. Byggingen kan ta tid og krever tilstrekkelig diskplass. `BAKE_MODELS=0` er mulig, men da lastes manglende filer ved worker-oppstart. Ikke legg API-nøkler, `.env`-filer eller private bilder i build-mappen.
+Erstatt `DITT_REGISTER` med ditt faktiske register. Imaget inneholder Python, CUDA/PyTorch,
+Transformers og Sakora-koden, men ingen modellvekter. `BAKE_MODELS=1` avvises.
+Konfigurer **Model** på RunPod-endepunktet med
+`https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct:0c351dd01ed87e9c1b53cbc748cba10e6187ff3b`.
+Workeren krever denne eksakte revisjonen i RunPods cache. Den velger aldri `main`
+eller første tilfeldige snapshot, og laster ikke Qwen ned på betalt GPU ved cachefeil.
+
+RunPod støtter foreløpig én cachet modell per endpoint. Grounding DINO hentes fra
+Hugging Face ved sin låste revisjon til lokal, skrivbar cache hvis den mangler.
+Denne mindre nedlastingen kan faktureres som oppstart og gjentas når verten byttes.
+FlashBoot gjenbruker worker-tilstand der den fortsatt finnes. Ingen betalt
+nettverksvolume eller ekstra endpoint opprettes. Se [deployveiledningen](deployment/README.md).
+Ikke legg API-nøkler, `.env`-filer eller private bilder i build-mappen.
 
 Vektene lastes før workeren begynner å hente jobber. Den første modellinnlastingen har et eget, avgrenset oppstartsbudsjett. En mislykket oppstart er en feil, ikke et ferdig analyseresultat.
 
@@ -53,9 +65,9 @@ Bruk containeren som image i et vanlig Serverless queue-endepunkt, med standard 
 | Max workers | **1** |
 | Samtidige jobber i workeren | **1** |
 | Idle timeout | 5 sekunder |
-| Container disk | Minst 50 GB, tilpass container og cache |
-| Initialization timeout | 1200 sekunder |
-| FlashBoot | OFF i Sakora-oppskrift v1 |
+| Container disk | 20 GB for rammeverk og lokal DINO-cache |
+| Initialization timeout | 600 sekunder |
+| FlashBoot | **FLASHBOOT** i oppskrift v2 |
 | Job execution timeout | 180 sekunder |
 | Job TTL | 3 600 000 ms / 1 time |
 | Worker timeout | 145 sekunder, se miljøvariabler under |
@@ -75,8 +87,10 @@ Bruk containeren som image i et vanlig Serverless queue-endepunkt, med standard 
 | `MAX_NEW_TOKENS` | `3072` | Maksimum nye tokens i oversiktspasset, tillatt 512–4096. |
 | `BOX_THRESHOLD_PERCENT` | `35` | Nedre detektorskår, tillatt 10–90. Dette er ingen treffsikkerhetsprosent. |
 | `WORKER_TIMEOUT_SECONDS` | `145` | Grense for en mottatt bildejobb, tillatt 40–155. Hold RunPods grense høyere. |
-| `MODEL_STARTUP_TIMEOUT_SECONDS` | `900` | Separat øvre grense for modelloppstart, tillatt 60–1800. |
-| `HF_HOME` | `/opt/models` | Modellcache. Ikke pek en tom volume hit hvis modellene er bakt inn. |
+| `MODEL_STARTUP_TIMEOUT_SECONDS` | `300` | Separat øvre grense for modelloppstart, tillatt 60–1800. |
+| `HF_HOME` | `/opt/models` | Skrivbar lokal DINO-cache; hold adskilt fra provider-cachen. |
+| `SAKORA_MODEL_DELIVERY` | `runpod` | Krever Qwen i RunPods cache. `download` tillater eksplisitt vanlig HF-nedlasting for lokal utvikling; kan koste ved GPU-oppstart. |
+| `RUNPOD_MODEL_CACHE` | `/runpod-volume/huggingface-cache/hub` | Lesekilde for eksakte HF-snapshots. Ingen nedlasting skriver hit. |
 
 Jobben har en samlet tidsgrense. Utsnitt og ekstra deteksjonspass hoppes over med en advarsel når tiden ikke strekker til. Hvis GPU-prosessen ikke svarer før grensen, blir den terminert og et støttet RunPod `refresh_worker`-signal stopper den defekte workeren etter feilrapporteringen. RunPod kan deretter starte en ny worker for senere jobber. Det gamle bildet kjøres ikke automatisk på nytt. RunPods `executionTimeout` er den ytre grensen. Modellen kan også avslutte med ugyldig eller avkortet JSON; da blir jobben en eksplisitt feil, uten oppdiktede forslag eller automatisk ny kjøring.
 

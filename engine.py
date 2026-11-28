@@ -54,29 +54,37 @@ class ModelEngine:
         import torch
         from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection, Qwen3VLForConditionalGeneration
 
-        from deployment import validate_gpu
+        from deployment import model_source, validate_gpu
         validate_gpu(torch)
+        qwen_source = model_source(QWEN_MODEL, QWEN_REVISION)
+        dino_source = model_source(DINO_MODEL, DINO_REVISION) if settings["grounding"] else None
+        load_started = time.monotonic()
+        torch.cuda.reset_peak_memory_stats(0)
         self.torch, self.settings = torch, settings
         self.device = "cuda:0"
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
         self.vlm_processor = AutoProcessor.from_pretrained(
-            QWEN_MODEL, revision=QWEN_REVISION, trust_remote_code=False,
+            qwen_source, local_files_only=True, trust_remote_code=False,
             min_pixels=64 * 32 * 32, max_pixels=1600 * 1600,
         )
         self.vlm = Qwen3VLForConditionalGeneration.from_pretrained(
-            QWEN_MODEL, revision=QWEN_REVISION, trust_remote_code=False,
+            qwen_source, local_files_only=True, trust_remote_code=False,
             use_safetensors=True, dtype=dtype, device_map={"": self.device},
             attn_implementation="sdpa",
         ).eval()
         self.detector, self.detector_processor = None, None
         if settings["grounding"]:
             self.detector_processor = AutoProcessor.from_pretrained(
-                DINO_MODEL, revision=DINO_REVISION, trust_remote_code=False,
+                dino_source, local_files_only=True, trust_remote_code=False,
             )
             self.detector = AutoModelForZeroShotObjectDetection.from_pretrained(
-                DINO_MODEL, revision=DINO_REVISION, trust_remote_code=False,
+                dino_source, local_files_only=True, trust_remote_code=False,
                 use_safetensors=True, disable_custom_kernels=True,
             ).to(self.device).eval()
+        print("model_load_ready "
+              f"seconds={time.monotonic() - load_started:.3f} "
+              f"peak_allocated_bytes={torch.cuda.max_memory_allocated(0)} "
+              f"peak_reserved_bytes={torch.cuda.max_memory_reserved(0)}", flush=True)
 
     def describe(self, image: Image.Image, prompt: str, *, tokens: int,
                  seconds: float, usage: dict[str, int | float]) -> str:
@@ -283,7 +291,13 @@ def child_main(connection: Any, settings: dict[str, Any]) -> None:
     try:
         engine = ModelEngine(settings)
         connection.send({"kind": "ready"})
-    except Exception:
+    except Exception as exc:
+        # Only fixed operational codes; never raw library exceptions or inputs.
+        safe_codes = {"required_runpod_model_cache_missing", "model_download_failed",
+                      "model_download_incomplete", "unsupported_gpu_configuration",
+                      "invalid_model_delivery", "model_download_cache_must_be_writable_local_storage"}
+        code = str(exc) if str(exc) in safe_codes else "model_startup_failed"
+        print(f"model_startup_error code={code}", flush=True)
         connection.send({"kind": "error", "code": "model_startup_failed"})
         return
     while True:

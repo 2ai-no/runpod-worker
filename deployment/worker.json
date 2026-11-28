@@ -6,29 +6,46 @@
   "pipelineVersion": "sakora-vision-v1",
   "platform": "linux/amd64",
   "minCudaVersion": "12.6",
-  "supportedComputeCapabilities": ["8.0", "8.6", "8.9", "9.0"],
+  "supportedComputeCapabilities": [
+    "8.0",
+    "8.6",
+    "8.9",
+    "9.0"
+  ],
   "minimumVramGb": 48,
-  "minimumDiskGb": 50,
+  "minimumDiskGb": 20,
   "modelRevisions": [
-    {"repository": "Qwen/Qwen3-VL-8B-Instruct", "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b"},
-    {"repository": "IDEA-Research/grounding-dino-base", "revision": "12bdfa3120f3e7ec7b434d90674b3396eccf88eb"}
+    {
+      "repository": "Qwen/Qwen3-VL-8B-Instruct",
+      "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b"
+    },
+    {
+      "repository": "IDEA-Research/grounding-dino-base",
+      "revision": "12bdfa3120f3e7ec7b434d90674b3396eccf88eb"
+    }
   ],
   "recipe": {
-    "recipeId": "sakora-queue-cu126-48gb-v1",
-    "revision": 1,
+    "recipeId": "sakora-queue-cu126-48gb-hf-v2",
+    "revision": 2,
     "type": "QUEUE",
     "gpuCount": 1,
     "minCudaVersion": "12.6",
     "minimumVramGb": 48,
-    "containerDiskGb": 50,
-    "createWorkers": {"min": 0, "max": 0},
-    "servingWorkers": {"min": 0, "max": 1},
+    "containerDiskGb": 20,
+    "createWorkers": {
+      "min": 0,
+      "max": 0
+    },
+    "servingWorkers": {
+      "min": 0,
+      "max": 1
+    },
     "idleTimeoutSeconds": 5,
-    "initTimeoutSeconds": 1200,
+    "initTimeoutSeconds": 600,
     "executionTimeoutMs": 180000,
     "jobTtlMs": 3600000,
     "queueDelaySeconds": 4,
-    "flashboot": "OFF"
+    "flashboot": "FLASHBOOT"
   },
   "runtimeEnvironment": {
     "SAKORA_CALLBACK_MODE": "cloudflare",
@@ -39,10 +56,33 @@
     "MAX_NEW_TOKENS": "3072",
     "BOX_THRESHOLD_PERCENT": "35",
     "WORKER_TIMEOUT_SECONDS": "145",
-    "MODEL_STARTUP_TIMEOUT_SECONDS": "900"
+    "MODEL_STARTUP_TIMEOUT_SECONDS": "300",
+    "SAKORA_MODEL_DELIVERY": "runpod",
+    "RUNPOD_MODEL_CACHE": "/runpod-volume/huggingface-cache/hub"
   },
   "concurrency": 1,
   "ports": [],
   "commandOverride": null,
-  "deploymentMarkers": ["SAKORA_INSTALLATION_ID", "SAKORA_DEPLOY_OPERATION_ID", "SAKORA_DEPLOY_PLAN_HASH"]
+  "deploymentMarkers": [
+    "SAKORA_INSTALLATION_ID",
+    "SAKORA_DEPLOY_OPERATION_ID",
+    "SAKORA_DEPLOY_PLAN_HASH"
+  ],
+  "modelDelivery": {
+    "mode": "runpod",
+    "modelsBaked": false,
+    "cachedModel": {
+      "repository": "Qwen/Qwen3-VL-8B-Instruct",
+      "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b"
+    },
+    "providerCache": "/runpod-volume/huggingface-cache/hub",
+    "secondaryModel": {
+      "repository": "IDEA-Research/grounding-dino-base",
+      "revision": "12bdfa3120f3e7ec7b434d90674b3396eccf88eb",
+      "source": "huggingface-runtime-download",
+      "cache": "/opt/models/hub"
+    },
+    "missingPrimaryCache": "fail-before-inference",
+    "networkVolumeRequired": false
+  }
 }

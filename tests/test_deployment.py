@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -130,6 +131,7 @@ class ReleaseTests(unittest.TestCase):
     def test_candidate_has_exact_rp01_release_fields_and_no_fake_gpu_evidence(self):
         result = candidate(self.image, self.commit, self.bundle, self.evidence)
         self.assertEqual(result['admission'], 'required')
+        self.assertFalse(result['modelsBaked'])
         release = result['release']
         self.assertEqual(set(release), {'releaseId', 'image', 'sourceRepository', 'sourceCommit',
             'provenanceDigest', 'workerContractVersion', 'pipelineVersion', 'modelRevisions',
@@ -150,6 +152,109 @@ class ReleaseTests(unittest.TestCase):
     def test_attestation_for_another_image_cannot_bind_candidate(self):
         with self.assertRaisesRegex(ValueError, 'attestation_subject_mismatch'):
             candidate(self.image.replace('a' * 64, 'c' * 64), self.commit, self.bundle, self.evidence)
+
+
+class ModelDeliveryTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.provider = self.root / 'provider'
+        self.local = self.root / 'local'
+        self.env = patch.dict(os.environ, {'SAKORA_MODEL_DELIVERY': 'runpod',
+            'RUNPOD_MODEL_CACHE': str(self.provider), 'HF_HOME': str(self.local)}, clear=True)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.download = Mock()
+        modules = patch.dict(sys.modules, {'huggingface_hub': SimpleNamespace(snapshot_download=self.download)})
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def snapshot(self, root, repo, revision, complete=True):
+        path = root / ('models--' + repo.replace('/', '--')) / 'snapshots' / revision
+        path.mkdir(parents=True, exist_ok=True)
+        (path / 'config.json').write_text('{}')
+        if complete:
+            (path / 'model.safetensors').write_bytes(b'fixture-not-real-weights')
+        return path
+
+    def test_provider_exact_revision_is_used_without_network_or_copy(self):
+        path = self.snapshot(self.provider, contract.QWEN_MODEL, contract.QWEN_REVISION)
+        before = sorted(str(p) for p in self.provider.rglob('*'))
+        self.assertEqual(deployment.model_source(contract.QWEN_MODEL, contract.QWEN_REVISION), str(path))
+        self.assertEqual(sorted(str(p) for p in self.provider.rglob('*')), before)
+        self.assertFalse(self.local.exists())
+        self.download.assert_not_called()
+
+    def test_missing_wrong_revision_and_partial_qwen_never_download(self):
+        self.snapshot(self.provider, contract.QWEN_MODEL, 'f' * 40)
+        self.snapshot(self.provider, contract.QWEN_MODEL, contract.QWEN_REVISION, complete=False)
+        with self.assertRaisesRegex(RuntimeError, 'required_runpod_model_cache_missing'):
+            deployment.model_source(contract.QWEN_MODEL, contract.QWEN_REVISION)
+        self.download.assert_not_called()
+
+    def test_sharded_snapshot_requires_every_weight_file(self):
+        path = self.snapshot(self.provider, contract.QWEN_MODEL, contract.QWEN_REVISION, complete=False)
+        (path / 'model.safetensors.index.json').write_text(json.dumps({'weight_map': {'a': 'part1.safetensors', 'b': 'part2.safetensors'}}))
+        (path / 'part1.safetensors').write_bytes(b'one')
+        self.assertIsNone(deployment.complete_snapshot(self.provider, contract.QWEN_MODEL, contract.QWEN_REVISION))
+        (path / 'part2.safetensors').write_bytes(b'two')
+        self.assertEqual(deployment.complete_snapshot(self.provider, contract.QWEN_MODEL, contract.QWEN_REVISION), path)
+        (path / 'model.safetensors.index.json').write_text(json.dumps({'weight_map': {'a': '../outside'}}))
+        self.assertIsNone(deployment.complete_snapshot(self.provider, contract.QWEN_MODEL, contract.QWEN_REVISION))
+
+    def test_dino_download_is_pinned_local_and_reused_on_restart(self):
+        self.download.side_effect = lambda **kwargs: self.snapshot(self.local / 'hub', contract.DINO_MODEL, contract.DINO_REVISION)
+        first = deployment.model_source(contract.DINO_MODEL, contract.DINO_REVISION)
+        self.assertEqual(deployment.model_source(contract.DINO_MODEL, contract.DINO_REVISION), first)
+        self.download.assert_called_once()
+        args = self.download.call_args.kwargs
+        self.assertEqual(args['repo_id'], contract.DINO_MODEL)
+        self.assertEqual(args['revision'], contract.DINO_REVISION)
+        self.assertEqual(args['cache_dir'], str(self.local / 'hub'))
+        self.assertNotIn('token', args)
+
+    def test_interrupted_download_is_not_accepted_and_can_resume(self):
+        self.snapshot(self.local / 'hub', contract.DINO_MODEL, contract.DINO_REVISION, complete=False)
+        self.download.side_effect = OSError('secret-token-in-provider-error')
+        with self.assertRaisesRegex(RuntimeError, '^model_download_failed$'):
+            deployment.model_source(contract.DINO_MODEL, contract.DINO_REVISION)
+        self.download.side_effect = lambda **kwargs: self.snapshot(self.local / 'hub', contract.DINO_MODEL, contract.DINO_REVISION)
+        deployment.model_source(contract.DINO_MODEL, contract.DINO_REVISION)
+        self.assertEqual(self.download.call_count, 2)
+
+    def test_dino_can_reuse_provider_cache_but_never_write_to_it(self):
+        self.snapshot(self.provider, contract.DINO_MODEL, contract.DINO_REVISION)
+        deployment.model_source(contract.DINO_MODEL, contract.DINO_REVISION)
+        self.download.assert_not_called()
+        os.environ['HF_HOME'] = str(self.provider.parent)
+        os.environ['RUNPOD_MODEL_CACHE'] = str(self.provider.parent / 'hub')
+        with self.assertRaisesRegex(RuntimeError, 'model_download_cache_must_be_writable_local_storage'):
+            deployment.model_source(contract.DINO_MODEL, contract.DINO_REVISION)
+
+    def test_download_requires_explicit_mode_for_qwen_and_allowlisted_pin(self):
+        os.environ['SAKORA_MODEL_DELIVERY'] = 'download'
+        self.download.side_effect = lambda **kwargs: self.snapshot(self.local / 'hub', contract.QWEN_MODEL, contract.QWEN_REVISION)
+        deployment.model_source(contract.QWEN_MODEL, contract.QWEN_REVISION)
+        self.download.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, 'unsupported_model_revision'):
+            deployment.model_source(contract.QWEN_MODEL, 'main')
+
+    def test_all_transformers_loaders_use_resolved_paths_offline(self):
+        from engine import ModelEngine
+        torch = Mock()
+        torch.cuda.is_available.return_value = True
+        torch.cuda.device_count.return_value = 1
+        torch.cuda.get_device_capability.return_value = (8, 6)
+        transformers = SimpleNamespace(AutoProcessor=Mock(), Qwen3VLForConditionalGeneration=Mock(), AutoModelForZeroShotObjectDetection=Mock())
+        with patch.dict(sys.modules, {'torch': torch, 'transformers': transformers}), patch.object(deployment, 'model_source', side_effect=['qwen-path', 'dino-path']) as source:
+            ModelEngine({'grounding': True})
+        self.assertEqual(source.call_args_list[0].args, (contract.QWEN_MODEL, contract.QWEN_REVISION))
+        calls = transformers.AutoProcessor.from_pretrained.call_args_list + [transformers.Qwen3VLForConditionalGeneration.from_pretrained.call_args, transformers.AutoModelForZeroShotObjectDetection.from_pretrained.call_args]
+        self.assertEqual([c.args[0] for c in calls], ['qwen-path', 'dino-path', 'qwen-path', 'dino-path'])
+        for call in calls:
+            self.assertTrue(call.kwargs['local_files_only'])
+            self.assertFalse(call.kwargs['trust_remote_code'])
 
 
 if __name__ == '__main__':

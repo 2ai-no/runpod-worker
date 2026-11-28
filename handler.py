@@ -47,7 +47,7 @@ def settings_from_env() -> dict[str, Any]:
         "verify_crops": env_int("VERIFY_CROPS_MAX", 2, 0, 8),
         "max_new_tokens": env_int("MAX_NEW_TOKENS", 3072, 512, 4096),
         "run_seconds": env_int("WORKER_TIMEOUT_SECONDS", 145, 40, 155),
-        "startup_seconds": env_int("MODEL_STARTUP_TIMEOUT_SECONDS", 900, 60, 1800),
+        "startup_seconds": env_int("MODEL_STARTUP_TIMEOUT_SECONDS", 300, 60, 1800),
         "box_threshold": env_int("BOX_THRESHOLD_PERCENT", 35, 10, 90) / 100,
     }
 
@@ -247,8 +247,8 @@ def main() -> None:
     configure_model_cache()
     SETTINGS = settings_from_env()
     SERVICE = GpuService(SETTINGS)
-    # Weights load before accepting a job. Container startup still costs money;
-    # baking weights into the image avoids downloading them on paid cold starts.
+    # Load before accepting jobs. Qwen must be in Runpod's host cache; only the
+    # smaller pinned detector can download into writable local storage.
     SERVICE.start()
     try:
         runpod.serverless.start({"handler": handler})

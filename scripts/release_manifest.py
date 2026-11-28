@@ -37,7 +37,7 @@ def candidate(image: str, commit: str, bundle: bytes, cpu_evidence: str) -> dict
     return {
         "schemaVersion": "sakora.release-candidate.v1",
         "admission": "required",
-        "modelsBaked": True,
+        "modelsBaked": False,
         "release": {
             # Digest identity makes a rebuild of the same commit a new release.
             "releaseId": "sakora-" + image.split("@sha256:")[1],

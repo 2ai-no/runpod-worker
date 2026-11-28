@@ -54,8 +54,8 @@ class ModelEngine:
         import torch
         from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection, Qwen3VLForConditionalGeneration
 
-        if not torch.cuda.is_available():
-            raise RuntimeError("cuda_required")
+        from deployment import validate_gpu
+        validate_gpu(torch)
         self.torch, self.settings = torch, settings
         self.device = "cuda:0"
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16

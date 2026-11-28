@@ -5,6 +5,7 @@ import http.client
 import json
 import multiprocessing
 import os
+import sys
 import threading
 import time
 from typing import Any
@@ -242,6 +243,8 @@ def handler(job: dict[str, Any]) -> dict[str, Any]:
 def main() -> None:
     global SETTINGS, SERVICE
     import runpod
+    from deployment import configure_model_cache
+    configure_model_cache()
     SETTINGS = settings_from_env()
     SERVICE = GpuService(SETTINGS)
     # Weights load before accepting a job. Container startup still costs money;
@@ -254,4 +257,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--describe"]:
+        from deployment import describe
+        print(json.dumps(describe(), ensure_ascii=False, sort_keys=True))
+    else:
+        main()

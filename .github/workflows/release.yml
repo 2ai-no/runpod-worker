@@ -11,7 +11,7 @@ jobs:
     # Publishing is never triggered by PR code or by an arbitrary branch.
     if: github.repository == '2ai-no/runpod-worker' && github.ref == 'refs/heads/main'
     environment: worker-release
-    # Configure a Linux x64 runner with Docker, gh and >=100 GiB free space.
+    # Linux x64 with Docker, gh and >=60 GiB free after hosted-runner cleanup.
     # JSON may be a larger hosted runner label or an isolated runner label list.
     runs-on: ${{ fromJSON(vars.SAKORA_RELEASE_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 180
@@ -29,6 +29,19 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
+      - name: Reclaim unused tools on disposable GitHub runners
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          df -h "$GITHUB_WORKSPACE"
+          # Only preinstalled, unrelated SDKs on this job's disposable VM.
+          # Never run this cleanup on an operator's self-hosted machine.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell
+          sudo apt-get clean
+          df -h "$GITHUB_WORKSPACE"
       - name: Check build capacity
         shell: bash
         run: |
@@ -41,14 +54,17 @@ jobs:
           python - "$GITHUB_WORKSPACE" "$docker_root" <<'PY'
           import shutil, sys
           for path in sys.argv[1:]:
-              if shutil.disk_usage(path).free < 100 * 1024**3:
-                  raise SystemExit('Baked release needs >=100 GiB free; configure SAKORA_RELEASE_RUNNER.')
+              usage = shutil.disk_usage(path)
+              print(f'{path}: free={usage.free / 1024**3:.1f} GiB, total={usage.total / 1024**3:.1f} GiB', flush=True)
+              if usage.free < 60 * 1024**3:
+                  raise SystemExit('Baked release needs >=60 GiB free after cleanup; configure SAKORA_RELEASE_RUNNER.')
           PY
       - name: CPU contract tests
         run: |
           python -m pip install -r requirements-test.txt
           python -m unittest discover -s tests -v
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        id: buildx
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -68,6 +84,15 @@ jobs:
             SOURCE_COMMIT=${{ github.sha }}
           provenance: mode=max
           sbom: true
+      - name: Release build cache before read-back
+        env:
+          BUILDER_NAME: ${{ steps.buildx.outputs.name }}
+        run: |
+          set -euo pipefail
+          # The image is already pushed. Reclaim this job's dedicated builder
+          # before Docker pulls a second copy for offline verification.
+          docker buildx prune --builder "$BUILDER_NAME" --all --force
+          df -h "$GITHUB_WORKSPACE"
       - name: Check published container without GPU or network
         env:
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}

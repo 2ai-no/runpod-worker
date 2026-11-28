@@ -1,4 +1,4 @@
-"""CPU-only boundary for hjemarkiv-vision-v1; no model or network imports."""
+"""CPU-only boundary for sakora-vision-v1; no model or network imports."""
 from __future__ import annotations
 
 import base64
@@ -14,8 +14,8 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-SCHEMA_VERSION = "hjemarkiv-vision-v1"
-DEFAULT_ORIGIN = "https://hjemarkiv-jorgen.fey-zebra-3253.chatgpt.site"
+SCHEMA_VERSION = "sakora-vision-v1"
+DEFAULT_ORIGIN = "https://sakora.no"
 QWEN_MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 DINO_MODEL = "IDEA-Research/grounding-dino-base"
 # Revisions observed on the official model repositories, 2026-11-27 (Europe/Oslo).

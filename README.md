@@ -1,8 +1,8 @@
-# Hjemarkiv – én bildeanalyse per RunPod-jobb
+# Sakora – én bildeanalyse per RunPod-jobb
 
-Denne pakken er worker-koden til [Hjemarkiv](https://hjemarkiv-jorgen.fey-zebra-3253.chatgpt.site). Den analyserer én kopi av ett bilde og foreslår synlige gjenstander. Appen henter resultatet til samme bildejobb gjennom RunPods status-API. Hold Bildeanalyse åpen til resultatet er lagret. Forslagene må gjennomgås før de blir registrert som eiendeler.
+Denne pakken er worker-koden til [Sakora](https://sakora.no). Den analyserer én kopi av ett bilde og foreslår synlige gjenstander. Appen henter resultatet til samme bildejobb gjennom RunPods status-API. Hold Bildeanalyse åpen til resultatet er lagret. Forslagene må gjennomgås før de blir registrert som eiendeler.
 
-**Leveransestatus:** Feilplassert kildekode er rettet: `contract.py` inneholder nå kontraktmodulen, og `Dockerfile` er en faktisk byggeoppskrift. Alle 23 CPU-kontrakttester passerer lokalt på Windows ARM64 med Python 3.13 og Pillow 11.3.0, med syntetiske bilder og simulert nettverk. Containeren bruker Python 3.11 og kjører testene ved bygging. Docker er ikke installert i det lokale testmiljøet; Docker-image, modellvekter, GPU-inferens, ekte RunPod-endepunkt og modellens treffsikkerhet er derfor **ikke** testet her. Ingen RunPod-konto er åpnet og ingen kreditt er brukt av denne rettingen.
+**Leveransestatus:** Worker-koden er synkronisert med Sakora og bruker `sakora-vision-v1`, `SAKORA_*` og `X-Sakora-Job-Token`. CPU-kontrakttestene bruker syntetiske bilder og simulert nettverk. Det separate Docker-oppsettet er beholdt: runtime-bygget avhenger av teststeget og kontrollerer avhengigheter og modellimporter. Docker-image, modellvekter, GPU-inferens, ekte RunPod-endepunkt og modellens treffsikkerhet er ikke verifisert av denne synkroniseringen.
 
 ## Hva pipelinen gjør
 
@@ -11,7 +11,7 @@ Denne pakken er worker-koden til [Hjemarkiv](https://hjemarkiv-jorgen.fey-zebra-
 3. Bruker **Qwen/Qwen3-VL-8B-Instruct** til korte, strukturerte observasjoner på norsk: generelt navn, kategori, synlig beskrivelse, eventuell lesbar tekst og usikkerhet. Første pass er begrenset til 40 beskrivelser og et tokenbudsjett.
 4. Bruker som standard **IDEA-Research/grounding-dino-base** til å lokalisere de foreslåtte objekttypene. Maksimalt 24 engelske søkeordgrupper brukes. Rammene normaliseres til `[x, y, bredde, høyde]` mellom 0 og 1. En språkmodell kan ikke selv legge til en antatt ramme eller en prosentverdi.
 5. Kontrollerer som standard inntil to små utsnitt med Qwen. Modellen kan avvise en usikker deteksjon, lese tekst og foreslå et mer forsiktig navn. Dette er fortsatt AI-forslag; resultatet er ikke menneskelig verifisert.
-6. Returnerer sluttresultatet til RunPod, slik at appen henter og lagrer det gjennom jobbstatus. Med særskilt konfigurert callback kan workeren i tillegg sende fremdrift og resultat direkte til Hjemarkiv.
+6. Returnerer sluttresultatet til RunPod, slik at appen henter og lagrer det gjennom jobbstatus. Med særskilt konfigurert callback kan workeren i tillegg sende fremdrift og resultat direkte til Sakora.
 
 Ved flere like objekter arves ikke merke, modell eller OCR-tekst fra én nabo til alle de andre. Manglende ramme, uklart antall og usikre navn beholdes som usikkerhet. Ingen skjulte gjenstander, eierskap, kjøpspris, erstatningsverdi eller skadeårsak utledes. Det finnes ingen automatisk sammenslåing av forskjellige bilder.
 
@@ -26,13 +26,19 @@ Dette krever Docker og et containerregister du kontrollerer. Fra mappen `runpod-
 Bygget kjører først CPU-kontrakttestene, installerer PyTorch 2.7.1 og torchvision 0.22.1 med CUDA 12.6, kontrollerer avhengigheter med `pip check` og sjekker at modellklassene kan importeres. Modellene lastes ikke inn på GPU under bygging. `.dockerignore` begrenser byggekonteksten til kildekode, tester og avhengighetsfiler.
 
 ```bash
-docker build --platform linux/amd64 --build-arg BAKE_MODELS=1 -t DITT_REGISTER/hjemarkiv-vision:v1 .
-docker push DITT_REGISTER/hjemarkiv-vision:v1
+docker build --platform linux/amd64 --build-arg BAKE_MODELS=1 -t DITT_REGISTER/sakora-vision:v1 .
+docker push DITT_REGISTER/sakora-vision:v1
 ```
 
 Erstatt `DITT_REGISTER` med ditt faktiske register. `BAKE_MODELS=1` laster de låste modellrevisjonene under byggingen, omtrent 18–19 GB med modellfiler, og legger dem i containeren. Det reduserer behovet for å laste ned hele modellen ved betalt oppstart. Byggingen kan ta tid og krever tilstrekkelig diskplass. `BAKE_MODELS=0` er mulig, men da lastes manglende filer ved worker-oppstart. Ikke legg API-nøkler, `.env`-filer eller private bilder i build-mappen.
 
 Vektene lastes før workeren begynner å hente jobber. Den første modellinnlastingen har et eget, avgrenset oppstartsbudsjett. En mislykket oppstart er en feil, ikke et ferdig analyseresultat.
+
+### GitHub-import i RunPod
+
+Velg `2ai-no/runpod-worker`, branchen `main`, Dockerfile-stien `/Dockerfile` og typen **Queue**. Dockerfile starter `handler.py`, som kaller `runpod.serverless.start({"handler": handler})` fra `main()`. En advarsel fra kildekodedeteksjonen dokumenterer ikke om containeren kan starte; kontroller byggeloggen og faktisk worker-oppstart.
+
+For direkte Cloudflare-callback settes `SAKORA_CALLBACK_MODE=cloudflare` og `SAKORA_ORIGIN=https://sakora.no` i endpointets runtime. Appen og workeren må begge bruke `sakora-vision-v1`.
 
 ### 2. RunPod-innstillinger
 
@@ -56,8 +62,9 @@ Bruk containeren som image i et vanlig Serverless queue-endepunkt, med standard 
 
 | Variabel | Standard | Virkning |
 | --- | --- | --- |
-| `HJEMARKIV_ORIGIN` | `https://hjemarkiv-jorgen.fey-zebra-3253.chatgpt.site` | Eneste tillatte mottaker av callback-legitimasjon. Ingen avsluttende skråstrek. |
-| `HJEMARKIV_SITE_ACCESS_TOKEN` | Ikke satt | Valgfri eksisterende Site-tjenestetilgang, kun som runtime-secret ved særskilt callback-oppsett. Trengs ikke for vanlig polling. |
+| `SAKORA_ORIGIN` | `https://sakora.no` | Eneste tillatte mottaker av callback-legitimasjon. Ingen avsluttende skråstrek. |
+| `SAKORA_CALLBACK_MODE` | `sites` | `sites` krever Site-token; `cloudflare` bruker kun jobbtoken og krever eksplisitt `SAKORA_ORIGIN`. |
+| `SAKORA_SITE_ACCESS_TOKEN` | Ikke satt | Valgfri eksisterende Site-tjenestetilgang, kun som runtime-secret ved særskilt callback-oppsett. Trengs ikke for vanlig polling. |
 | `ENABLE_GROUNDING` | `1` | Sett `0` for bare Qwen-beskrivelser, uten rammer eller detektorskårer. |
 | `ENABLE_TILES` | `0` | Sett `1` for fire overlappende delbilder i tillegg til hele bildet hos detektoren. |
 | `VERIFY_CROPS_MAX` | `2` | Maksimalt antall utsnitt kontrollert med Qwen, tillatt 0–8. |
@@ -71,9 +78,9 @@ Jobben har en samlet tidsgrense. Utsnitt og ekstra deteksjonspass hoppes over me
 
 `ENABLE_TILES=1` undersøker delbildene i større relativ skala, flytter rammene tilbake til koordinatene i hele bildet og fjerner overlappende deteksjoner av samme type. Dette kan hjelpe på små gjenstander, men kan også gi flere feil eller bruke mer tid. Det finner først og fremst flere forekomster av objekttypene Qwen allerede foreslo. Det garanterer ikke at alle små ting blir oppdaget.
 
-### 4. Legg inn API i Hjemarkiv
+### 4. Legg inn API i Sakora
 
-Åpne [Hjemarkiv](https://hjemarkiv-jorgen.fey-zebra-3253.chatgpt.site), gå til **Bildeanalyse → API og modeller**, og bruk:
+Åpne [Sakora](https://sakora.no), gå til **Administrasjon → API og RunPod**, og bruk:
 
 - Leverandør: **RunPod**.
 - Endpoint-ID: ID-en til ditt nye Serverless-endepunkt.
@@ -89,17 +96,17 @@ API-nøkkelen skal ikke kopieres inn i kildekoden eller i chat. Workeren trenger
 
 ## Hva skjer når fanen lukkes?
 
-**Standardoppsettet bruker polling.** En startet RunPod-jobb kan fortsette når fanen lukkes, men resultatet blir da ikke automatisk lagret i Hjemarkiv. Hold Bildeanalyse åpen til appen har hentet resultatet, eller åpne den igjen mens RunPod-resultatet fortsatt finnes. Nye jobber i appens kø blir ikke automatisk startet av denne workeren. Oppstart av nye jobber styres av appens aktive kø.
+**Standardoppsettet bruker polling.** En startet RunPod-jobb kan fortsette når fanen lukkes, men resultatet blir da ikke automatisk lagret i Sakora. Hold Bildeanalyse åpen til appen har hentet resultatet, eller åpne den igjen mens RunPod-resultatet fortsatt finnes. Nye jobber i appens kø blir ikke automatisk startet av denne workeren. Oppstart av nye jobber styres av appens aktive kø.
 
-RunPod dokumenterer 30 minutters resultatlagring for asynkrone `/run`-jobber etter at de er ferdige; dette er forskjellig fra jobbenes TTL. Resultater som appen allerede har hentet, er lagret i Hjemarkiv.
+RunPod dokumenterer 30 minutters resultatlagring for asynkrone `/run`-jobber etter at de er ferdige; dette er forskjellig fra jobbenes TTL. Resultater som appen allerede har hentet, er lagret i Sakora.
 
 ### Valgfri callback
 
-Callback er kun aktiv når en operatør har konfigurert en gyldig, eksisterende Site-tjenestetilgang som RunPod runtime-secret `HJEMARKIV_SITE_ACCESS_TOKEN`. Denne pakken oppretter, henter eller inneholder ingen slik tilgang. Ikke hent den fra et modellresultat eller legg den i en jobb-body. Workeren avviser `site_access_token` i input.
+For direkte Cloudflare settes `SAKORA_CALLBACK_MODE=cloudflare` og `SAKORA_ORIGIN` til appens eksakte HTTPS-origin. Da brukes kun jobbtokenet, og et eventuelt Site-token sendes aldri. I standardmodusen `sites` er callback kun aktiv når en operatør har konfigurert en gyldig, eksisterende Site-tjenestetilgang som RunPod runtime-secret `SAKORA_SITE_ACCESS_TOKEN`. Denne pakken oppretter, henter eller inneholder ingen slik tilgang. Ikke hent den fra et modellresultat eller legg den i en jobb-body. Workeren avviser `site_access_token` i input.
 
-Med denne konfigurasjonen kan en allerede startet jobb lagres via callback selv om fanen lukkes. Callback prøves maksimalt tre ganger for sluttresultatet, med korte nettverkstidsgrenser. Redirects følges aldri. Uten runtime-secret foretas ingen callback-nettverkskall; et vanlig analyseresultat returneres med en tydelig påminnelse om polling. Leveringsfeil gir også en advarsel, og appen kan fortsatt hente resultatet fra RunPod.
+Med denne konfigurasjonen kan en allerede startet jobb lagres via callback selv om fanen lukkes. Callback prøves maksimalt tre ganger for sluttresultatet, med korte nettverkstidsgrenser. Redirects følges aldri. I Sites-modus foretas ingen callback-nettverkskall uten runtime-secret; et vanlig analyseresultat returneres med en tydelig påminnelse om polling. Leveringsfeil gir også en advarsel, og appen kan fortsatt hente resultatet fra RunPod.
 
-Jobbtoken sendes i `X-Hjemarkiv-Job-Token`. Den valgfrie Site-tilgangen sendes kun i `OAI-Sites-Authorization: Bearer …`, bare til nøyaktig konfigurert origin og jobbens callback-sti. Begge holdes utenfor modellprompter, resultater og workerens egen logging. Site-tilgangen arves heller ikke av GPU-underprosessen. Ingen av dem sendes til en URL skrevet i et bilde eller et modellresultat. Tekst i bilder behandles som data. Bilder og forslag kan fortsatt inneholde private opplysninger; selve analysen skjer hos den RunPod-leverandøren du velger.
+Jobbtoken sendes i `X-Sakora-Job-Token`. Den valgfrie Site-tilgangen sendes kun i `OAI-Sites-Authorization: Bearer …`, bare til nøyaktig konfigurert origin og jobbens callback-sti. Begge holdes utenfor modellprompter, resultater og workerens egen logging. Site-tilgangen arves heller ikke av GPU-underprosessen. Ingen av dem sendes til en URL skrevet i et bilde eller et modellresultat. Tekst i bilder behandles som data. Bilder og forslag kan fortsatt inneholde private opplysninger; selve analysen skjer hos den RunPod-leverandøren du velger.
 
 ## Budsjett og kvalitetsmål
 
@@ -116,7 +123,7 @@ RunPods `/run`-body pakker appens data i `input`. Én slik input er én bildejob
 ```json
 {
   "input": {
-    "pipeline_version": "hjemarkiv-vision-v1",
+    "pipeline_version": "sakora-vision-v1",
     "job_id": "jobb-id-fra-appen",
     "image_id": "bilde-id-fra-appen",
     "image_sha256": "64-heksadesimale-tegn-for-arkivoriginalen",
@@ -124,7 +131,7 @@ RunPods `/run`-body pakker appens data i `input`. Én slik input er én bildejob
     "image_mime": "image/jpeg",
     "model": "Qwen/Qwen3-VL-8B-Instruct",
     "callback": {
-      "url": "https://hjemarkiv-jorgen.fey-zebra-3253.chatgpt.site/api/vision/callback/jobb-id-fra-appen",
+      "url": "https://sakora.no/api/vision/callback/jobb-id-fra-appen",
       "token": "SERVERGENERERT_JOBBTOKEN"
     }
   },
@@ -138,7 +145,7 @@ Et vellykket handler-svar har hele denne kontrakten, med maksimalt 80 forslag:
 
 ```json
 {
-  "schema_version": "hjemarkiv-vision-v1",
+  "schema_version": "sakora-vision-v1",
   "image_id": "bilde-id-fra-appen",
   "objects": [{
     "label": "Kopp",
@@ -162,6 +169,8 @@ Et vellykket handler-svar har hele denne kontrakten, med maksimalt 80 forslag:
 
 ## Testene som følger med
 
+De 25 CPU-kontrakttestene bestod lokalt med Python 3.13.14 og den pinnede Pillow-versjonen 11.3.0.
+
 I VS Code på Windows, kjør fra prosjektmappen i PowerShell:
 
 ```powershell
@@ -182,12 +191,12 @@ python -m unittest discover -s tests -v
 Med Docker kan du også teste i containerens Python 3.11-miljø uten GPU, PyTorch eller modellnedlasting:
 
 ```bash
-docker build --platform linux/amd64 --target tests -t hjemarkiv-vision-tests .
+docker build --platform linux/amd64 --target tests -t sakora-vision-tests .
 ```
 
 Dette kjører med CPU og Pillow. Testene laster ingen modellvekter, starter ingen Docker/GPU-container, kontakter ingen Site og bruker ingen RunPod-kreditt. De kontrollerer blant annet MIME/base64, bildestørrelse, identifikatorer, modellnavn, JSON-parsing, rammekoordinater, overlappende deteksjoner, at OCR fra én forekomst ikke kopieres til andre, callback-adresse, redirect-avslag, begrenset retry, sensitiv feilmeldingsfiltrering og terminering ved tidsgrense.
 
-Før produksjonsbruk gjenstår en faktisk containerbygging, en GPU-kjøring med et godkjent bilde og kontroll av `/status`. Callback må testes separat dersom den valgfrie runtime-tilgangen senere settes opp. Den sjekken kan avdekke modellminne, cold-start, biblioteks- eller GPU-problemer som en CPU-kontrakttest ikke kan påvise.
+Før produksjonsbruk gjenstår en faktisk containerbygging, en GPU-kjøring med et godkjent bilde og kontroll av `/status`. Callback må testes separat med den valgte callback-modusen og appens faktiske origin. Den sjekken kan avdekke modellminne, cold-start, biblioteks- eller GPU-problemer som en CPU-kontrakttest ikke kan påvise.
 
 ## Primærkilder
 

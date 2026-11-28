@@ -19,7 +19,7 @@ ERROR_MESSAGES = {
     "analysis_timeout": "Tidsgrensen for analysen ble nådd. GPU-prosessen er stoppet; ingen ny analyse er startet automatisk.",
     "worker_unavailable": "GPU-prosessen er utilgjengelig. Start workeren på nytt før et eventuelt nytt forsøk.",
     "worker_busy": "Workeren behandler allerede ett bilde. Sett samtidige jobber til 1.",
-    "invalid_request": "Forespørselen oppfyller ikke Hjemarkiv-kontrakten. Kontroller bilde, ID, modell og callback-oppsett.",
+    "invalid_request": "Forespørselen oppfyller ikke Sakora-kontrakten. Kontroller bilde, ID, modell og callback-oppsett.",
 }
 MAX_CALLBACK_BYTES = 256 * 1024
 FATAL_ERRORS = {"analysis_timeout", "worker_unavailable", "model_inference_failed", "model_startup_failed"}
@@ -36,8 +36,11 @@ def env_int(name: str, default: int, lower: int, upper: int) -> int:
 
 
 def settings_from_env() -> dict[str, Any]:
+    mode = os.getenv("SAKORA_CALLBACK_MODE", "sites")
+    if mode not in ("sites", "cloudflare") or (mode == "cloudflare" and not os.getenv("SAKORA_ORIGIN")):
+        raise RuntimeError("invalid_worker_configuration")
     return {
-        "origin": validate_origin(os.getenv("HJEMARKIV_ORIGIN", DEFAULT_ORIGIN)),
+        "origin": validate_origin(os.getenv("SAKORA_ORIGIN", DEFAULT_ORIGIN)),
         "grounding": os.getenv("ENABLE_GROUNDING", "1") == "1",
         "tiles": os.getenv("ENABLE_TILES", "0") == "1",
         "verify_crops": env_int("VERIFY_CROPS_MAX", 2, 0, 8),
@@ -57,12 +60,15 @@ class CallbackSender:
         )
         # Optional operator-owned runtime secret. It is NEVER accepted in job
         # input, copied into GPU-process settings or fetched by this package.
-        candidate = os.getenv("HJEMARKIV_SITE_ACCESS_TOKEN", "")
+        self.mode = os.getenv("SAKORA_CALLBACK_MODE", "sites")
+        if self.mode not in ("sites", "cloudflare"):
+            raise RuntimeError("invalid_worker_configuration")
+        candidate = os.getenv("SAKORA_SITE_ACCESS_TOKEN", "")
         self.site_access_token = candidate if valid_runtime_site_token(candidate) else ""
 
     @property
     def configured(self) -> bool:
-        return self.callback is not None and bool(self.site_access_token)
+        return self.callback is not None and (self.mode == "cloudflare" or bool(self.site_access_token))
 
     def send(self, payload: dict[str, Any], *, attempts: int = 1) -> bool:
         if not self.configured:
@@ -78,12 +84,14 @@ class CallbackSender:
                 # or follow redirects. Tokens can only go to the exact origin
                 # and callback path validated above. No response body is read.
                 connection = http.client.HTTPSConnection(url.hostname, 443, timeout=2.0)
-                connection.request("POST", url.path, body=body, headers={
+                headers = {
                     "Content-Type": "application/json",
                     "Content-Length": str(len(body)),
-                    "OAI-Sites-Authorization": "Bearer " + self.site_access_token,
-                    "X-Hjemarkiv-Job-Token": self.callback.token,
-                })
+                    "X-Sakora-Job-Token": self.callback.token,
+                }
+                if self.mode == "sites":
+                    headers["OAI-Sites-Authorization"] = "Bearer " + self.site_access_token
+                connection.request("POST", url.path, body=body, headers=headers)
                 status = connection.getresponse().status
                 if 200 <= status < 300:
                     return True
@@ -114,12 +122,12 @@ class GpuService:
         process = context.Process(target=child_main, args=(child, self.settings), daemon=True)
         # start() runs once, before the SDK accepts jobs. The GPU child must not
         # inherit the optional Site service secret through its environment.
-        site_secret = os.environ.pop("HJEMARKIV_SITE_ACCESS_TOKEN", None)
+        site_secret = os.environ.pop("SAKORA_SITE_ACCESS_TOKEN", None)
         try:
             process.start()
         finally:
             if site_secret is not None:
-                os.environ["HJEMARKIV_SITE_ACCESS_TOKEN"] = site_secret
+                os.environ["SAKORA_SITE_ACCESS_TOKEN"] = site_secret
         child.close()
         self.connection, self.process = parent, process
         end = time.monotonic() + self.settings["startup_seconds"]

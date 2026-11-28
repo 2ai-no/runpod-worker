@@ -144,9 +144,17 @@ class OutputContractTests(unittest.TestCase):
 
 class CallbackTests(unittest.TestCase):
     def setUp(self):
-        patcher = patch.dict(os.environ, {"HJEMARKIV_SITE_ACCESS_TOKEN": "test-site-capability-12345"})
+        patcher = patch.dict(os.environ, {"SAKORA_SITE_ACCESS_TOKEN": "test-site-capability-12345"})
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_callback_configuration_fails_fast(self):
+        for variables in ({"SAKORA_CALLBACK_MODE": "invalid"}, {"SAKORA_CALLBACK_MODE": "cloudflare"}):
+            with self.subTest(variables=variables), patch.dict(os.environ, variables, clear=True):
+                with self.assertRaises(RuntimeError):
+                    handler.settings_from_env()
+        with patch.dict(os.environ, {"SAKORA_CALLBACK_MODE": "cloudflare", "SAKORA_ORIGIN": "https://archive.example.com"}, clear=True):
+            self.assertEqual(handler.settings_from_env()["origin"], "https://archive.example.com")
 
     def test_reject_every_other_destination_before_network(self):
         raw = input_fixture()["callback"]
@@ -154,7 +162,7 @@ class CallbackTests(unittest.TestCase):
                  raw["url"] + "?next=other", raw["url"] + "#part",
                  raw["url"].replace("https:", "http:"),
                  raw["url"].replace("/job_test-1", "/another-job"),
-                 raw["url"].replace(".site/", ".site:443/")]
+                 raw["url"].replace(contract.DEFAULT_ORIGIN, contract.DEFAULT_ORIGIN + ":443", 1)]
         for url in other:
             with self.subTest(url=url), self.assertRaises(contract.ContractError):
                 handler.CallbackSender(contract.Callback(url, raw["token"]),
@@ -168,7 +176,7 @@ class CallbackTests(unittest.TestCase):
 
     def test_missing_runtime_secret_skips_all_network_calls(self):
         raw = input_fixture()["callback"]
-        with patch.dict(os.environ, {"HJEMARKIV_SITE_ACCESS_TOKEN": ""}):
+        with patch.dict(os.environ, {"SAKORA_SITE_ACCESS_TOKEN": ""}):
             sender = handler.CallbackSender(contract.Callback(**raw), "job_test-1", contract.DEFAULT_ORIGIN)
             with patch("handler.http.client.HTTPSConnection") as https:
                 self.assertFalse(sender.send({"kind": "progress", "stage": "detecting"}))
@@ -182,12 +190,28 @@ class CallbackTests(unittest.TestCase):
         with patch("handler.http.client.HTTPSConnection", return_value=connection) as https:
             self.assertFalse(sender.send({"kind": "progress", "stage": "detecting"}, attempts=3))
         self.assertEqual(https.call_count, 1)
-        self.assertEqual(https.call_args.args, ("hjemarkiv-jorgen.fey-zebra-3253.chatgpt.site", 443))
+        self.assertEqual(https.call_args.args, ("sakora.no", 443))
         self.assertEqual(connection.request.call_args.args, ("POST", "/api/vision/callback/job_test-1"))
         headers = connection.request.call_args.kwargs["headers"]
         self.assertEqual(headers["OAI-Sites-Authorization"], "Bearer test-site-capability-12345")
-        self.assertEqual(headers["X-Hjemarkiv-Job-Token"], raw["token"])
+        self.assertEqual(headers["X-Sakora-Job-Token"], raw["token"])
         connection.close.assert_called_once()
+
+    def test_cloudflare_mode_requires_only_job_token_and_never_sends_site_secret(self):
+        origin = "https://archive.example.com"
+        raw = {"url": origin + "/api/vision/callback/job_test-1", "token": "a" * 32}
+        with patch.dict(os.environ, {"SAKORA_CALLBACK_MODE": "cloudflare", "SAKORA_SITE_ACCESS_TOKEN": "site-secret-must-not-leak"}):
+            sender = handler.CallbackSender(contract.Callback(**raw), "job_test-1", origin)
+            connection = Mock()
+            connection.getresponse.return_value.status = 302
+            with patch("handler.http.client.HTTPSConnection", return_value=connection) as https:
+                self.assertFalse(sender.send({"kind": "progress", "stage": "detecting"}, attempts=3))
+            self.assertEqual(https.call_count, 1)
+            headers = connection.request.call_args.kwargs["headers"]
+            self.assertEqual(headers["X-Sakora-Job-Token"], raw["token"])
+            self.assertNotIn("OAI-Sites-Authorization", headers)
+            with self.assertRaises(contract.ContractError):
+                handler.CallbackSender(contract.Callback(raw["url"].replace("archive.example.com", "evil.example.com"), raw["token"]), "job_test-1", origin)
 
     def test_bounded_delivery_retries(self):
         raw = input_fixture()["callback"]

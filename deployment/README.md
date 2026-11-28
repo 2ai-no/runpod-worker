@@ -97,9 +97,11 @@ Før første publisering:
 1. Opprett GitHub environment `worker-release` med passende branch-beskyttelse.
 2. Standardvalget er en kortlivet `ubuntu-latest`-runner. Workflowen fjerner
    ubrukte Android/.NET/Haskell/Boost/PowerShell-verktøy bare på GitHub-hostede
-   Linux-VM-er og krever deretter minst 60 GiB ledig både på workspace og
+   Linux-VM-er og krever deretter minst 100 GiB ledig både på workspace og
    Docker-disken. Faktisk ledig/total disk logges; utilstrekkelig kapasitet stopper
-   før bygg og publisering. Grensen er et planleggingskrav, ikke målt toppforbruk.
+   før bygg og publisering. Releasekjøring 46146474575 fullførte med 105,3 GiB
+   ledig etter opprydding. Toppforbruket er ikke målt, og kapasitet under 100 GiB
+   er ikke validert. Den midlertidige 60-GiB-grensen er derfor strammet inn igjen.
    Et større bygg må fortsatt bruke en større runner dersom standardrunneren feiler.
    Sett da `SAKORA_RELEASE_RUNNER` til en JSON-streng for en større Linux x64-runner
    eller en JSON-liste med isolerte runner-labels, f.eks. `"navn-paa-stor-hosted-runner"`.

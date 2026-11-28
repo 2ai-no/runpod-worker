@@ -11,7 +11,7 @@ jobs:
     # Publishing is never triggered by PR code or by an arbitrary branch.
     if: github.repository == '2ai-no/runpod-worker' && github.ref == 'refs/heads/main'
     environment: worker-release
-    # Linux x64 with Docker, gh and >=60 GiB free after hosted-runner cleanup.
+    # Linux x64 with Docker, gh and >=100 GiB free after hosted-runner cleanup.
     # JSON may be a larger hosted runner label or an isolated runner label list.
     runs-on: ${{ fromJSON(vars.SAKORA_RELEASE_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 180
@@ -56,8 +56,8 @@ jobs:
           for path in sys.argv[1:]:
               usage = shutil.disk_usage(path)
               print(f'{path}: free={usage.free / 1024**3:.1f} GiB, total={usage.total / 1024**3:.1f} GiB', flush=True)
-              if usage.free < 60 * 1024**3:
-                  raise SystemExit('Baked release needs >=60 GiB free after cleanup; configure SAKORA_RELEASE_RUNNER.')
+              if usage.free < 100 * 1024**3:
+                  raise SystemExit('Baked release needs >=100 GiB free after cleanup; configure SAKORA_RELEASE_RUNNER.')
           PY
       - name: CPU contract tests
         run: |

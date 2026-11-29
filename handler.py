@@ -17,6 +17,8 @@ ERROR_MESSAGES = {
     "model_startup_failed": "Modellene kunne ikke lastes. Kontroller GPU, modellcache og worker-oppsett.",
     "model_inference_failed": "Bildeanalysen feilet. Kontroller GPU-minne og worker-oppsett før et eventuelt nytt forsøk.",
     "invalid_model_output": "Modellen ga ikke gyldige strukturerte data. Ingen gjenstander er opprettet.",
+    "model_output_time_limit": "Modellen nådde tidsgrensen før et gyldig forslag var ferdig. Ingen ny analyse er startet automatisk.",
+    "model_output_token_limit": "Modellen nådde svarlengdegrensen før et gyldig forslag var ferdig. Ingen ny analyse er startet automatisk.",
     "analysis_timeout": "Tidsgrensen for analysen ble nådd. GPU-prosessen er stoppet; ingen ny analyse er startet automatisk.",
     "worker_unavailable": "GPU-prosessen er utilgjengelig. Start workeren på nytt før et eventuelt nytt forsøk.",
     "worker_busy": "Workeren behandler allerede ett bilde. Sett samtidige jobber til 1.",

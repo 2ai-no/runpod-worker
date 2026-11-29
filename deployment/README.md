@@ -67,6 +67,14 @@ Dette er ingen absolutt forbruksgrense hos Runpod.
 
 ## Publisering og overgang
 
+Genereringsrettingen 29. november endrer det interne oversiktsformatet til korte,
+selvstendige objektlinjer. Delresultater ved kjent genereringsgrense får eksplisitt
+varsel; ugyldige objektlinjer repareres aldri. Modeller, pinner, cache, bildegrenser,
+GPU, antall inferenspass og tidsgrenser er uendret. CPU-testene verifiserer parsing,
+feilhåndtering og personvern, ikke Qwens etterlevelse av den nye prompten.
+En ny image-digest og en særskilt autorisert GPU-kontroll kreves før denne
+rettingen kan regnes som verifisert i drift. Se [worker-veiledningen](../README.md).
+
 1. Kjør CPU-tester og Docker-teststeget. Release-workflowen publiserer bare manuelt
    fra `main` i `worker-release`-environment. Actions er låst til commit-SHA.
 2. Rammeverk-builden krever minst 40 GiB ledig etter opprydding på en kortlivet

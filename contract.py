@@ -245,6 +245,49 @@ def parse_proposals(text: str) -> list[dict[str, Any]]:
     return result
 
 
+def parse_proposal_records(text: str, *, interrupted: bool = False) -> tuple[list[dict[str, Any]], bool]:
+    """Read independent JSON records, never repair an unfinished JSON object.
+
+    A final {"done":true} record marks a finished overview. Only a generation
+    limit permits retaining earlier complete records without that marker.
+    """
+    if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_JSON_BYTES:
+        raise ContractError("invalid_model_json_size")
+    lines = text.splitlines()
+    result: list[dict[str, Any]] = []
+    complete = False
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if complete:
+            raise ContractError("model_records_after_done")
+        try:
+            raw = json.loads(line, parse_constant=_reject_constant)
+        except json.JSONDecodeError:
+            # Only an unterminated final record at a known generation limit
+            # may be discarded. Malformed complete/intermediate lines fail.
+            unfinished_tail = (index == len(lines) - 1 and not text.endswith(("\n", "\r"))
+                               and line.lstrip().startswith("{") and not line.rstrip().endswith("}"))
+            if interrupted and unfinished_tail:
+                break
+            raise ContractError("invalid_model_record") from None
+        except (RecursionError, ValueError):
+            raise ContractError("invalid_model_record") from None
+        if raw == {"done": True} and isinstance(raw.get("done"), bool):
+            complete = True
+            continue
+        if not isinstance(raw, dict) or "done" in raw or len(result) >= 40:
+            raise ContractError("invalid_model_record")
+        item = sanitize_object(raw)
+        if item is None:
+            raise ContractError("invalid_model_record")
+        item["_query"] = grounding_label(raw.get("grounding_label"))
+        result.append(item)
+    if not complete and not (interrupted and result):
+        raise ContractError("incomplete_model_records")
+    return result, complete
+
+
 def build_output(image_id: str, objects: list[dict[str, Any]], warnings_: list[str],
                  usage: dict[str, int | float], model: str) -> dict[str, Any]:
     result = [clean for obj in objects[:MAX_OBJECTS]

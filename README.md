@@ -10,7 +10,7 @@ Denne pakken er worker-koden til [Sakora](https://sakora.no). Den analyserer én
 
 1. Validerer jobb-ID, bilde-ID, originalens SHA-256-identifikator, modellnavn, base64, format og callback-adresse. Bare JPEG, PNG og WebP med ett bilde, inntil 4 MiB og 20 millioner dekodede piksler, godtas.
 2. Lager en arbeidskopi i minnet, korrigerer eventuell EXIF-retning og begrenser lengste side til 2560 piksler. Dette bevarer flere detaljer til utsnitt. Qwens bildeprosessor har et eget budsjett på 2,56 millioner piksler; detektorens enkeltpass begrenses til 1600 piksler langs lengste side. Workeren får analyseversjonen fra appen og har ingen tilgang til å erstatte arkivoriginalen. Originalens hash brukes som identifikator, ikke som kontrollsum for den endrede analysekopien.
-3. Bruker **Qwen/Qwen3-VL-8B-Instruct** til korte, strukturerte observasjoner på norsk: generelt navn, kategori, synlig beskrivelse, eventuell lesbar tekst og usikkerhet. Første pass er begrenset til 40 beskrivelser og et tokenbudsjett.
+3. Bruker **Qwen/Qwen3-VL-8B-Instruct** til korte, strukturerte observasjoner på norsk: generelt navn, kategori, synlig beskrivelse, eventuell lesbar tekst og usikkerhet. Første pass er begrenset til 40 selvstendige JSON-linjer og et tokenbudsjett. Tomme felt utelates, og en egen sluttmarkør viser at modellen har avsluttet oversikten.
 4. Bruker som standard **IDEA-Research/grounding-dino-base** til å lokalisere de foreslåtte objekttypene. Maksimalt 24 engelske søkeordgrupper brukes. Rammene normaliseres til `[x, y, bredde, høyde]` mellom 0 og 1. En språkmodell kan ikke selv legge til en antatt ramme eller en prosentverdi.
 5. Kontrollerer som standard inntil to små utsnitt med Qwen. Modellen kan avvise en usikker deteksjon, lese tekst og foreslå et mer forsiktig navn. Dette er fortsatt AI-forslag; resultatet er ikke menneskelig verifisert.
 6. Returnerer sluttresultatet til RunPod, slik at appen henter og lagrer det gjennom jobbstatus. Med særskilt konfigurert callback kan workeren i tillegg sende fremdrift og resultat direkte til Sakora.
@@ -92,7 +92,22 @@ Bruk containeren som image i et vanlig Serverless queue-endepunkt, med standard 
 | `SAKORA_MODEL_DELIVERY` | `runpod` | Krever Qwen i RunPods cache. `download` tillater eksplisitt vanlig HF-nedlasting for lokal utvikling; kan koste ved GPU-oppstart. |
 | `RUNPOD_MODEL_CACHE` | `/runpod-volume/huggingface-cache/hub` | Lesekilde for eksakte HF-snapshots. Ingen nedlasting skriver hit. |
 
-Jobben har en samlet tidsgrense. Utsnitt og ekstra deteksjonspass hoppes over med en advarsel når tiden ikke strekker til. Hvis GPU-prosessen ikke svarer før grensen, blir den terminert og et støttet RunPod `refresh_worker`-signal stopper den defekte workeren etter feilrapporteringen. RunPod kan deretter starte en ny worker for senere jobber. Det gamle bildet kjøres ikke automatisk på nytt. RunPods `executionTimeout` er den ytre grensen. Modellen kan også avslutte med ugyldig eller avkortet JSON; da blir jobben en eksplisitt feil, uten oppdiktede forslag eller automatisk ny kjøring.
+Jobben har en samlet tidsgrense. Utsnitt og ekstra deteksjonspass hoppes over med en advarsel når tiden ikke strekker til. Hvis GPU-prosessen ikke svarer før grensen, blir den terminert og et støttet RunPod `refresh_worker`-signal stopper den defekte workeren etter feilrapporteringen. RunPod kan deretter starte en ny worker for senere jobber. Det gamle bildet kjøres ikke automatisk på nytt. RunPods `executionTimeout` er den ytre grensen.
+
+Oversikten har fortsatt maksimalt 95 sekunder og 3072 nye tokens som standard.
+Ved en kjent tids- eller tokengrense beholdes bare ferdige, validerte objektlinjer.
+En uferdig siste linje forkastes uten å repareres. Resultatet merkes tydelig som
+**ufullstendig**, med `usage.overview_complete=0` og beskjed om manuell kontroll
+av hele bildet. Dette er ikke et løfte om at alle gjenstander er funnet, heller
+ikke når sluttmarkøren finnes. Ugyldige komplette linjer, manglende sluttmarkør
+uten kjent avbrudd eller ingen ferdige forslag gir fortsatt eksplisitt feil.
+Ingen objekter opprettes før brukerens gjennomgang, og ingen inferens gjentas
+automatisk. Sluttresultatet til Sakora følger fortsatt `sakora-vision-v1`.
+
+Loggen viser bare trinn, avslutningsårsak (`eos`, `time_limit`, `token_limit` eller
+`stopped`), tid og tokenantall. Den inneholder ikke bildeinnhold, modelltekst eller
+legitimasjon. Samplinginnstillingene fra checkpointet nøytraliseres ved greedy
+generering; modellens EOS-ID-er beholdes.
 
 `ENABLE_TILES=1` undersøker delbildene i større relativ skala, flytter rammene tilbake til koordinatene i hele bildet og fjerner overlappende deteksjoner av samme type. Dette kan hjelpe på små gjenstander, men kan også gi flere feil eller bruke mer tid. Det finner først og fremst flere forekomster av objekttypene Qwen allerede foreslo. Det garanterer ikke at alle små ting blir oppdaget.
 

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import inspect
+import json
 import time
 from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from PIL import Image
@@ -11,7 +13,7 @@ from PIL import Image
 from contract import (
     CATEGORIES, DINO_MODEL, DINO_REVISION, MAX_OBJECTS, QWEN_MODEL, QWEN_REVISION,
     ContractError, build_output, deduplicate_detections, grounding_label,
-    normalized_bbox, parse_model_json, parse_proposals, sanitize_object,
+    normalized_bbox, parse_model_json, parse_proposal_records, sanitize_object,
 )
 
 SYSTEM_PROMPT = """You create tentative household inventory observations from photographs.
@@ -23,21 +25,24 @@ Describe only visible objects. Never infer ownership, purchase price, replacemen
 value, age, hidden contents, damage cause, a person's identity or hidden counts.
 Use a general object name when exact identification is uncertain. Clearly describe
 uncertainty. Do not invent brands, models, serial numbers or illegible text.
-Return only one valid JSON object, without Markdown or extra commentary.
+Use exactly the JSON format requested below, without Markdown or extra commentary.
 All human-readable values must be in Norwegian Bokmål except grounding_label,
 which is a short English noun phrase. Category must be one of: """ + ", ".join(CATEGORIES) + "."
 
 OVERVIEW_PROMPT = """List the visible household objects in this photograph, including
 small objects in open drawers, cupboards and boxes. Do not describe hidden contents.
-Return {"objects":[{"label":"kort generelt navn","grounding_label":"english noun",
-"category":"Annet","description":"kort synlig beskrivelse","quantity":null,
-"brand":"","model":"","visible_text":"","uncertainty":""}]}.
-Use at most 40 entries and concise descriptions, under 80 characters each.
-Use quantity only when the visible count is clear. Blank fields can be omitted.
+Write one compact JSON object per line, with no enclosing array or objects wrapper.
+Example object line: {"label":"Kopp","grounding_label":"cup","category":"Kjøkkenutstyr"}
+Required fields: label (short Norwegian name), grounding_label (short English noun).
+Optional fields: category, description, quantity, brand, model, visible_text, uncertainty.
+Omit empty or unknown fields. Keep descriptions under 80 characters. Do not repeat
+the same observation. Use at most 40 object lines. Finish with {"done":true} on its
+own line. Stop immediately after this line. Escape any newlines inside strings.
+Use quantity only when the visible count is clear.
 Use one entry for a clearly identical visible group, with its visible count, and
 separate entries for visibly different objects. Do not supply coordinates or
 confidence. Exact brand and model require clearly legible identifying text.
-Return {"objects":[]} if the scene cannot be reliably interpreted."""
+Return only {"done":true} if the scene cannot be reliably interpreted."""
 
 CROP_PROMPT = """Inspect the physical object near the centre of this cropped photo.
 The crop may include neighbouring objects; focus on the central object. Return
@@ -47,6 +52,29 @@ synlig beskrivelse","quantity":null,"brand":"","model":"","visible_text":"",
 centre. Read only clearly legible text on this object. No guessing missing letters.
 Use a generic label and state uncertainty when identification is ambiguous.
 Do not report prices, ownership, age, damage cause, coordinates or confidence."""
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    text: str = field(repr=False)
+    finish_reason: str
+
+    @property
+    def interrupted(self) -> bool:
+        return self.finish_reason in ("time_limit", "token_limit")
+
+
+def generation_finish_reason(last_token: int | None, eos_token_id: Any,
+                             output_tokens: int, token_limit: int,
+                             elapsed: float, seconds: float) -> str:
+    eos_ids = eos_token_id if isinstance(eos_token_id, (list, tuple)) else [eos_token_id]
+    if last_token is not None and last_token in eos_ids:
+        return "eos"
+    if output_tokens >= token_limit:
+        return "token_limit"
+    if elapsed >= seconds:
+        return "time_limit"
+    return "stopped"
 
 
 class ModelEngine:
@@ -87,7 +115,9 @@ class ModelEngine:
               f"peak_reserved_bytes={torch.cuda.max_memory_reserved(0)}", flush=True)
 
     def describe(self, image: Image.Image, prompt: str, *, tokens: int,
-                 seconds: float, usage: dict[str, int | float]) -> str:
+                 seconds: float, usage: dict[str, int | float], stage: str) -> GenerationResult:
+        if stage not in ("overview", "crop"):
+            raise ValueError("invalid_generation_stage")
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": [
@@ -99,20 +129,37 @@ class ModelEngine:
         # URLs enter an image-loading helper and no remote-code option is used.
         text = self.vlm_processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = self.vlm_processor(text=[text], images=[image], padding=True, return_tensors="pt").to(self.device)
+        seconds = max(1.0, seconds)
+        started = time.monotonic()
         with self.torch.inference_mode():
             generated = self.vlm.generate(
                 **inputs, max_new_tokens=tokens, do_sample=False,
-                max_time=max(1.0, seconds), use_cache=True,
+                # Neutralize the checkpoint's sampling-only defaults for greedy
+                # decoding; keep its EOS/pad IDs and all model pins intact.
+                temperature=1.0, top_p=1.0, top_k=50,
+                max_time=seconds, use_cache=True,
             )
+        elapsed = time.monotonic() - started
         trimmed = generated[:, inputs["input_ids"].shape[-1]:]
-        usage["input_tokens"] += int(inputs["input_ids"].numel())
-        usage["output_tokens"] += int(trimmed.numel())
+        input_tokens, output_tokens = int(inputs["input_ids"].numel()), int(trimmed.numel())
+        reason = generation_finish_reason(
+            int(trimmed[0, -1].item()) if output_tokens else None,
+            self.vlm.generation_config.eos_token_id, output_tokens, tokens, elapsed, seconds,
+        )
+        usage["input_tokens"] += input_tokens
+        usage["output_tokens"] += output_tokens
         usage["vlm_calls"] += 1
+        usage[f"{stage}_time_limits"] = usage.get(f"{stage}_time_limits", 0) + int(reason == "time_limit")
+        usage[f"{stage}_token_limits"] = usage.get(f"{stage}_token_limits", 0) + int(reason == "token_limit")
+        # No image/model text, IDs, URLs, credentials or raw exceptions in logs.
+        print(json.dumps({"event": "model_generation", "stage": stage, "finish_reason": reason,
+                          "seconds": round(elapsed, 3), "input_tokens": input_tokens,
+                          "output_tokens": output_tokens}), flush=True)
         result = self.vlm_processor.batch_decode(
             trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False,
         )[0]
         del inputs, generated, trimmed
-        return result
+        return GenerationResult(result, reason)
 
     @staticmethod
     def views(image: Image.Image, tile_mode: bool) -> list[tuple[Image.Image, tuple[int, int, int, int]]]:
@@ -227,9 +274,10 @@ class ModelEngine:
             )
             crop = image.crop(region)
             try:
-                value = parse_model_json(self.describe(
-                    crop, CROP_PROMPT, tokens=384, seconds=min(16.0, remaining - 6), usage=usage,
-                ))
+                generated = self.describe(
+                    crop, CROP_PROMPT, tokens=384, seconds=min(16.0, remaining - 6), usage=usage, stage="crop",
+                )
+                value = parse_model_json(generated.text)
                 if value.get("present") is False:
                     rejected.add(id(obj))
                     continue
@@ -262,10 +310,23 @@ class ModelEngine:
             "Eventuelle modellskårer er rangeringsskårer fra detektoren, ikke målt sannsynlighet eller dokumentert treffsikkerhet.",
         ]
         progress("detecting")
-        proposals = parse_proposals(self.describe(
+        generated = self.describe(
             image, OVERVIEW_PROMPT, tokens=self.settings["max_new_tokens"],
-            seconds=min(95.0, seconds - 12), usage=usage,
-        ))
+            seconds=min(95.0, seconds - 12), usage=usage, stage="overview",
+        )
+        try:
+            proposals, complete = parse_proposal_records(generated.text, interrupted=generated.interrupted)
+        except ContractError as exc:
+            if str(exc) == "incomplete_model_records" and generated.interrupted:
+                raise ContractError("model_output_" + generated.finish_reason) from None
+            raise
+        usage["overview_complete"] = int(complete)
+        usage["overview_objects"] = len(proposals)
+        print(f"model_overview objects={len(proposals)} complete={int(complete)}", flush=True)
+        if not complete:
+            notices.append("Analysen er ufullstendig fordi modellens tids- eller tokengrense ble nådd. Bare ferdige forslag er beholdt; flere gjenstander kan mangle. Kontroller hele bildet og legg til manglende gjenstander manuelt.")
+        if len(proposals) == 40:
+            notices.append("Oversikten er begrenset til 40 observasjoner. Kontroller bildet for flere gjenstander.")
         objects = proposals
         if self.detector is not None and proposals:
             progress("detecting")
@@ -312,8 +373,10 @@ def child_main(connection: Any, settings: dict[str, Any]) -> None:
             output = engine.run(image, message["image_id"], message["seconds"],
                                 lambda stage: connection.send({"kind": "progress", "stage": stage}))
             connection.send({"kind": "result", "output": output})
-        except ContractError:
-            connection.send({"kind": "error", "code": "invalid_model_output"})
+        except ContractError as exc:
+            code = str(exc) if str(exc) in {"model_output_time_limit", "model_output_token_limit"} else "invalid_model_output"
+            print(f"model_output_error code={code}", flush=True)
+            connection.send({"kind": "error", "code": code})
         except Exception:
             # No traceback/model content/job payload is returned or printed.
             connection.send({"kind": "error", "code": "model_inference_failed"})

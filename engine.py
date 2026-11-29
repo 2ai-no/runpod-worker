@@ -11,8 +11,8 @@ from typing import Any, Callable
 from PIL import Image
 
 from contract import (
-    CATEGORIES, DINO_MODEL, DINO_REVISION, QWEN_MODEL, QWEN_REVISION,
-    ContractError, build_output, deduplicate_detections, grounding_label,
+    CATEGORIES, DINO_MODEL, DINO_REVISION, MAX_OBJECTS, QWEN_MODEL, QWEN_REVISION,
+    ContractError, ProposalParseDiagnostics, build_output, deduplicate_detections, grounding_label,
     normalized_bbox, parse_model_json, parse_proposal_records, sanitize_object,
 )
 
@@ -75,6 +75,27 @@ def generation_finish_reason(last_token: int | None, eos_token_id: Any,
     if elapsed >= seconds:
         return "time_limit"
     return "stopped"
+
+
+def log_overview_parse(diagnostics: ProposalParseDiagnostics, finish_reason: str,
+                       *, complete: bool = False, error: ContractError | None = None) -> None:
+    """Best-effort operational metadata, never model text or exception strings."""
+    try:
+        allowed_codes = {"invalid_model_json_size", "model_records_after_done",
+                         "invalid_model_record", "incomplete_model_records"}
+        code = "ok"
+        if error is not None:
+            candidate = error.args[0] if error.args else None
+            code = candidate if type(candidate) is str and candidate in allowed_codes else "other_contract_error"
+        reason = finish_reason if type(finish_reason) is str and finish_reason in {
+            "eos", "time_limit", "token_limit", "stopped",
+        } else "unknown"
+        event = {"event": "model_overview_parse", "code": code, "finish_reason": reason,
+                 "outcome": "error" if error is not None else "complete" if complete else "partial",
+                 **diagnostics.log_fields()}
+        print(json.dumps(event), flush=True)
+    except Exception:
+        pass  # Logging failure must not change acceptance or repeat inference.
 
 
 class ModelEngine:
@@ -319,12 +340,17 @@ class ModelEngine:
             image, OVERVIEW_PROMPT, tokens=self.settings["max_new_tokens"],
             seconds=min(95.0, seconds - 12), usage=usage, stage="overview",
         )
+        diagnostics = ProposalParseDiagnostics()
         try:
-            proposals, complete = parse_proposal_records(generated.text, interrupted=generated.interrupted)
+            proposals, complete = parse_proposal_records(
+                generated.text, interrupted=generated.interrupted, diagnostics=diagnostics,
+            )
         except ContractError as exc:
+            log_overview_parse(diagnostics, generated.finish_reason, error=exc)
             if str(exc) == "incomplete_model_records" and generated.interrupted:
                 raise ContractError("model_output_" + generated.finish_reason) from None
             raise
+        log_overview_parse(diagnostics, generated.finish_reason, complete=complete)
         usage["overview_complete"] = int(complete)
         usage["overview_objects"] = len(proposals)
         print(f"model_overview objects={len(proposals)} complete={int(complete)}", flush=True)

@@ -40,6 +40,43 @@ class ContractError(ValueError):
     """Messages are fixed codes; never echo request data or model output."""
 
 
+@dataclass
+class ProposalParseDiagnostics:
+    """Counters only; no generated content or exceptions are retained.
+
+    decoded_json_records counts JSON values decoded before validation, including
+    the done marker and invalid shapes. validated_objects counts accepted object
+    records only. line_index is the last visited 1-based physical line (0 before
+    iteration); line_count includes blank lines, as returned by str.splitlines.
+    Counts describe progress up to the first failure, not the unparsed remainder.
+    response_bytes saturates at MAX_JSON_BYTES + 1 to indicate an oversized reply;
+    line counts are 0 when size validation stops parsing before line inspection.
+    """
+    response_bytes: int = 0
+    line_count: int = 0
+    line_index: int = 0
+    decoded_json_records: int = 0
+    validated_objects: int = 0
+
+    def reset(self) -> None:
+        self.response_bytes = self.line_count = self.line_index = 0
+        self.decoded_json_records = self.validated_objects = 0
+
+    def log_fields(self) -> dict[str, int]:
+        def bounded(value: int, limit: int) -> int:
+            return min(limit, max(0, value)) if type(value) is int else 0
+
+        # Fixed keys and bounded exact ints even if an internal caller supplies
+        # a malformed diagnostics object. Never serialize __dict__ or repr().
+        return {
+            "response_bytes": bounded(self.response_bytes, MAX_JSON_BYTES + 1),
+            "line_count": bounded(self.line_count, MAX_JSON_BYTES + 1),
+            "line_index": bounded(self.line_index, MAX_JSON_BYTES + 1),
+            "decoded_json_records": bounded(self.decoded_json_records, 41),
+            "validated_objects": bounded(self.validated_objects, 40),
+        }
+
+
 @dataclass(frozen=True)
 class Callback:
     url: str
@@ -245,18 +282,25 @@ def parse_proposals(text: str) -> list[dict[str, Any]]:
     return result
 
 
-def parse_proposal_records(text: str, *, interrupted: bool = False) -> tuple[list[dict[str, Any]], bool]:
+def parse_proposal_records(text: str, *, interrupted: bool = False,
+                           diagnostics: ProposalParseDiagnostics | None = None) -> tuple[list[dict[str, Any]], bool]:
     """Read independent JSON records, never repair an unfinished JSON object.
 
     A final {"done":true} record marks a finished overview. Only a generation
     limit permits retaining earlier complete records without that marker.
     """
-    if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_JSON_BYTES:
+    counts = diagnostics if diagnostics is not None else ProposalParseDiagnostics()
+    counts.reset()
+    response_bytes = len(text.encode("utf-8")) if isinstance(text, str) else 0
+    counts.response_bytes = min(response_bytes, MAX_JSON_BYTES + 1)
+    if not isinstance(text, str) or response_bytes > MAX_JSON_BYTES:
         raise ContractError("invalid_model_json_size")
     lines = text.splitlines()
+    counts.line_count = len(lines)
     result: list[dict[str, Any]] = []
     complete = False
     for index, line in enumerate(lines):
+        counts.line_index = index + 1
         if not line.strip():
             continue
         if complete:
@@ -273,6 +317,7 @@ def parse_proposal_records(text: str, *, interrupted: bool = False) -> tuple[lis
             raise ContractError("invalid_model_record") from None
         except (RecursionError, ValueError):
             raise ContractError("invalid_model_record") from None
+        counts.decoded_json_records += 1
         if raw == {"done": True} and isinstance(raw.get("done"), bool):
             complete = True
             continue
@@ -283,6 +328,7 @@ def parse_proposal_records(text: str, *, interrupted: bool = False) -> tuple[lis
             raise ContractError("invalid_model_record")
         item["_query"] = grounding_label(raw.get("grounding_label"))
         result.append(item)
+        counts.validated_objects += 1
     if not complete and not (interrupted and result):
         raise ContractError("incomplete_model_records")
     return result, complete

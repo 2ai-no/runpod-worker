@@ -122,7 +122,8 @@ class OutputContractTests(unittest.TestCase):
             {"query": "cup", "bbox": [.5, .5, .2, .2], "score": .6},
             {"query": "plate", "bbox": [0, 0, .2, .2], "score": .7},
         ]
-        kept = contract.deduplicate_detections(detections)
+        kept, capped = contract.deduplicate_detections(detections)
+        self.assertFalse(capped)
         self.assertEqual(len(kept), 3)
         self.assertEqual(kept[0]["score"], .8)
 

@@ -1,6 +1,8 @@
 """Synthetic CPU checks for conservative object-to-box association."""
 import json
+import contextlib
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -18,6 +20,62 @@ def box(query, x=.1):
 
 
 class AssociationTests(unittest.TestCase):
+    def detector_engine(self, detections, *, tiles):
+        engine = ModelEngine.__new__(ModelEngine)
+        engine.settings = {'tiles': tiles, 'box_threshold': .35}
+        engine.torch = SimpleNamespace(inference_mode=contextlib.nullcontext)
+        inputs = {'input_ids': object()}
+        class Inputs(dict):
+            def to(self, device):
+                return self
+            @property
+            def input_ids(self):
+                return self['input_ids']
+        class Processor:
+            def __call__(self, **kwargs):
+                return Inputs(inputs)
+            def post_process_grounded_object_detection(self, raw, input_ids, threshold, **kwargs):
+                return [detections]
+        engine.detector_processor = Processor()
+        engine.detector = Mock(return_value={})
+        engine.device = 'cpu'
+        return engine
+
+    def test_capped_detections_do_not_claim_uniqueness(self):
+        # The second cup is the 81st unique detection after score ordering.
+        boxes = [[(i % 10) * 45, (i // 10) * 45, (i % 10) * 45 + 20, (i // 10) * 45 + 20] for i in range(81)]
+        raw = {'boxes': [SimpleNamespace(tolist=lambda b=b: b) for b in boxes],
+               'scores': [SimpleNamespace(item=lambda i=i: 1 - i / 1000) for i in range(81)],
+               'text_labels': ['cup'] + ['plate'] * 79 + ['cup']}
+        engine = self.detector_engine(raw, tiles=False)
+        notices, usage = [], {'detector_calls': 0}
+        with Image.new('RGB', (500, 500)) as image, patch('engine.time.monotonic', return_value=0):
+            detections, complete = engine.detect(image, ['cup', 'plate'], 100, usage, notices)
+        self.assertEqual(len(detections), 80)
+        self.assertEqual(sum(d['query'] == 'cup' for d in detections), 1)
+        self.assertFalse(complete)
+        self.assertTrue(any('80 rammer' in notice for notice in notices))
+        result = engine.associate(proposals({'label': 'Kopp', 'grounding_label': 'cup'}), detections,
+                                  detection_complete=complete)
+        self.assertIsNone(result[0]['bbox'])
+        self.assertIn('kobling', result[0]['uncertainty'])
+
+    def test_interrupted_tiles_do_not_claim_uniqueness(self):
+        raw = {'boxes': [SimpleNamespace(tolist=lambda: [10, 10, 40, 40])],
+               'scores': [SimpleNamespace(item=lambda: .8)], 'text_labels': ['cup']}
+        engine = self.detector_engine(raw, tiles=True)
+        notices, usage = [], {'detector_calls': 0}
+        with Image.new('RGB', (500, 500)) as image, patch('engine.time.monotonic', side_effect=[0, 94]):
+            detections, complete = engine.detect(image, ['cup'], 100, usage, notices)
+        self.assertEqual(len(detections), 1)
+        self.assertEqual(usage['detector_calls'], 1)
+        self.assertFalse(complete)
+        self.assertTrue(any('Tidsgrensen' in notice for notice in notices))
+        result = engine.associate(proposals({'label': 'Kopp', 'grounding_label': 'cup'}), detections,
+                                  detection_complete=complete)
+        self.assertIsNone(result[0]['bbox'])
+        self.assertIn('kobling', result[0]['uncertainty'])
+
     def test_two_names_and_same_name_with_distinct_text_remain_separate(self):
         for labels in [('Rød kopp', 'Blå kopp'), ('Kopp', 'Kopp')]:
             original = proposals(*[{'label': label, 'grounding_label': 'cup',

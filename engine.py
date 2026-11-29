@@ -176,7 +176,7 @@ class ModelEngine:
         return result
 
     def detect(self, image: Image.Image, queries: list[str], deadline: float,
-               usage: dict[str, int | float], notices: list[str]) -> list[dict[str, Any]]:
+               usage: dict[str, int | float], notices: list[str]) -> tuple[list[dict[str, Any]], bool]:
         found: list[dict[str, Any]] = []
         # Batch size and query count bound detector text length and pass count.
         selected = queries[:24]
@@ -188,7 +188,10 @@ class ModelEngine:
             for start in range(0, len(selected), 8):
                 if time.monotonic() + 7 >= deadline:
                     notices.append("Tidsgrensen begrenset lokaliseringen. Kontroller små og delvis skjulte objekter.")
-                    return deduplicate_detections(found)
+                    boxes, capped = deduplicate_detections(found)
+                    if capped:
+                        notices.append("Lokalisering er begrenset til 80 rammer. Ingen sikker kobling er gjort; kontroller hele bildet.")
+                    return boxes, False
                 batch = selected[start:start + 8]
                 literal_labels = ". ".join(batch) + "."
                 inputs = self.detector_processor(
@@ -221,10 +224,14 @@ class ModelEngine:
                         found.append({"query": candidates[0], "bbox": bbox, "score": float(score.item())})
                 usage["detector_calls"] += 1
                 del inputs, raw, result
-        return deduplicate_detections(found)
+        boxes, capped = deduplicate_detections(found)
+        if capped:
+            notices.append("Lokalisering er begrenset til 80 rammer. Ingen sikker kobling er gjort; kontroller hele bildet.")
+        return boxes, not capped
 
     @staticmethod
-    def associate(proposals: list[dict[str, Any]], detections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def associate(proposals: list[dict[str, Any]], detections: list[dict[str, Any]],
+                  *, detection_complete: bool = True) -> list[dict[str, Any]]:
         by_query: dict[str, list[dict[str, Any]]] = defaultdict(list)
         detected: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for p in proposals:
@@ -234,7 +241,7 @@ class ModelEngine:
         result = []
         for query, members in by_query.items():
             boxes = detected.get(query, [])
-            if len(members) != 1 or len(boxes) != 1 or members[0]["quantity"] not in (None, 1):
+            if not detection_complete or len(members) != 1 or len(boxes) != 1 or members[0]["quantity"] not in (None, 1):
                 for member in members:
                     obj = dict(member)
                     obj["uncertainty"] = (obj["uncertainty"] + " Ingen sikker kobling til ramme; identifikasjon og antall må kontrolleres.").strip()
@@ -329,8 +336,8 @@ class ModelEngine:
         if self.detector is not None and proposals:
             progress("detecting")
             queries = list(dict.fromkeys(p["_query"] for p in proposals if p["_query"]))
-            detections = self.detect(image, queries, deadline - 4, usage, notices)
-            objects = self.associate(proposals, detections)
+            detections, detection_complete = self.detect(image, queries, deadline - 4, usage, notices)
+            objects = self.associate(proposals, detections, detection_complete=detection_complete)
             if self.settings["verify_crops"]:
                 progress("describing")
                 objects = self.verify_crops(image, objects, deadline - 2, usage, notices)

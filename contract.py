@@ -315,12 +315,13 @@ def iou(a: list[float], b: list[float]) -> float:
     return overlap / union if union else 0.0
 
 
-def deduplicate_detections(detections: list[dict[str, Any]], threshold: float = 0.65) -> list[dict[str, Any]]:
+def deduplicate_detections(detections: list[dict[str, Any]], threshold: float = 0.65) -> tuple[list[dict[str, Any]], bool]:
+    """Return at most 80 detections and whether another unique detection was omitted."""
     result: list[dict[str, Any]] = []
     for item in sorted(detections, key=lambda d: d["score"], reverse=True):
         if any(old["query"] == item["query"] and iou(old["bbox"], item["bbox"]) >= threshold for old in result):
             continue
-        result.append(item)
         if len(result) >= MAX_OBJECTS:
-            break
-    return result
+            return result, True
+        result.append(item)
+    return result, False

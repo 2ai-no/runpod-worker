@@ -93,7 +93,9 @@ def log_overview_parse(diagnostics: ProposalParseDiagnostics, finish_reason: str
         event = {"event": "model_overview_parse", "code": code, "finish_reason": reason,
                  "outcome": "error" if error is not None else "complete" if complete else "partial",
                  **diagnostics.log_fields()}
-        print(json.dumps(event), flush=True)
+        # Bare JSON metadata appeared blank in the observed endpoint log UI.
+        # Prefix it like the readable operational text logs; retain JSON data.
+        print("model_overview_parse " + json.dumps(event), flush=True)
     except Exception:
         pass  # Logging failure must not change acceptance or repeat inference.
 
@@ -173,7 +175,7 @@ class ModelEngine:
         usage[f"{stage}_time_limits"] = usage.get(f"{stage}_time_limits", 0) + int(reason == "time_limit")
         usage[f"{stage}_token_limits"] = usage.get(f"{stage}_token_limits", 0) + int(reason == "token_limit")
         # No image/model text, IDs, URLs, credentials or raw exceptions in logs.
-        print(json.dumps({"event": "model_generation", "stage": stage, "finish_reason": reason,
+        print("model_generation " + json.dumps({"event": "model_generation", "stage": stage, "finish_reason": reason,
                           "seconds": round(elapsed, 3), "input_tokens": input_tokens,
                           "output_tokens": output_tokens}), flush=True)
         result = self.vlm_processor.batch_decode(

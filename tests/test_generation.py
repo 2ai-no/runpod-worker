@@ -119,7 +119,11 @@ class GenerationTests(unittest.TestCase):
             result = engine.describe(image, 'private prompt', tokens=8, seconds=95, usage=usage, stage='overview')
         self.assertEqual(result.finish_reason, 'time_limit')
         self.assertNotIn('private', log.getvalue() + repr(result))
-        self.assertEqual(json.loads(log.getvalue())['output_tokens'], 2)
+        prefix, metadata = log.getvalue().split(' ', 1)
+        self.assertEqual(prefix, 'model_generation')
+        self.assertEqual(json.loads(metadata)['output_tokens'], 2)
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(log.getvalue())  # Console rendering is verified separately.
         self.assertEqual(usage['overview_time_limits'], 1)
         kwargs = engine.vlm.generate.call_args.kwargs
         self.assertFalse(kwargs['do_sample'])

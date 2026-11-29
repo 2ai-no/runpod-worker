@@ -185,7 +185,12 @@ class DiagnosticLogTests(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             engine.log_overview_parse(counts, reason, **kwargs)
-        return json.loads(output.getvalue())
+        line = output.getvalue()
+        prefix, metadata = line.split(' ', 1)
+        self.assertEqual(prefix, 'model_overview_parse')
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(line)  # Avoid the observed empty bare-JSON log message.
+        return json.loads(metadata)
 
     def test_allowlist_and_unknown_exception_privacy(self):
         codes = ('invalid_model_json_size', 'model_records_after_done',
@@ -245,7 +250,8 @@ class DiagnosticLogTests(unittest.TestCase):
             with patch('engine.ModelEngine', return_value=model), contextlib.redirect_stdout(output):
                 engine.child_main(connection, {})
         connection.send.assert_called_with({'kind': 'error', 'code': 'invalid_model_output'})
-        events = [json.loads(line) for line in output.getvalue().splitlines() if line.startswith('{')]
+        events = [json.loads(line.split(' ', 1)[1]) for line in output.getvalue().splitlines()
+                  if line.startswith('model_overview_parse ')]
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]['code'], 'invalid_model_record')
         self.assertEqual(events[0]['decoded_json_records'], 2)

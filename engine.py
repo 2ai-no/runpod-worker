@@ -11,7 +11,7 @@ from typing import Any, Callable
 from PIL import Image
 
 from contract import (
-    CATEGORIES, DINO_MODEL, DINO_REVISION, MAX_OBJECTS, QWEN_MODEL, QWEN_REVISION,
+    CATEGORIES, DINO_MODEL, DINO_REVISION, QWEN_MODEL, QWEN_REVISION,
     ContractError, build_output, deduplicate_detections, grounding_label,
     normalized_bbox, parse_model_json, parse_proposal_records, sanitize_object,
 )
@@ -234,23 +234,21 @@ class ModelEngine:
         result = []
         for query, members in by_query.items():
             boxes = detected.get(query, [])
-            if not boxes:
+            if len(members) != 1 or len(boxes) != 1 or members[0]["quantity"] not in (None, 1):
                 for member in members:
                     obj = dict(member)
-                    obj["uncertainty"] = (obj["uncertainty"] + " Ingen sikker ramme; identifikasjon og antall må kontrolleres.").strip()
+                    obj["uncertainty"] = (obj["uncertainty"] + " Ingen sikker kobling til ramme; identifikasjon og antall må kontrolleres.").strip()
                     result.append(obj)
                 continue
-            for detection in boxes:
-                if len(members) == len(boxes) == 1 and members[0]["quantity"] in (None, 1):
-                    obj = dict(members[0])
-                else:
-                    # Different instances of the same class cannot inherit a
-                    # neighbour's brand, OCR, model or appearance description.
-                    obj = sanitize_object({"label": members[0]["label"], "category": members[0]["category"]})
-                obj.update({"bbox": detection["bbox"], "confidence": detection["score"], "_query": query})
-                obj["uncertainty"] = (obj["uncertainty"] + " Automatisk lokalisert; kontroller gjenstand, ramme og antall.").strip()
-                result.append(obj)
-        return result[:MAX_OBJECTS]
+            # A detector query identifies a class, not a particular instance.
+            # Only a single observation and single detection can be associated.
+            obj = dict(members[0])
+            detection = boxes[0]
+            obj.update({"bbox": detection["bbox"], "confidence": detection["score"], "_query": query})
+            obj["uncertainty"] = (obj["uncertainty"] + " Automatisk lokalisert; kontroller gjenstand, ramme og antall.").strip()
+            result.append(obj)
+        # Let build_output apply its limit and emit the corresponding warning.
+        return result
 
     def verify_crops(self, image: Image.Image, objects: list[dict[str, Any]], deadline: float,
                      usage: dict[str, int | float], notices: list[str]) -> list[dict[str, Any]]:

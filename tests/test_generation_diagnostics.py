@@ -19,6 +19,12 @@ DONE = '{"done":true}'
 SECRET = 'SYNTHETIC_PRIVATE_VALUE_123456'
 
 
+def parsed_metadata(line):
+    fields = dict(part.split('=', 1) for part in line.split(' ', 1)[1].split())
+    counters = {'response_bytes', 'line_count', 'line_index', 'decoded_json_records', 'validated_objects'}
+    return {key: int(value) if key in counters else value for key, value in fields.items()}
+
+
 def expected_object(label='Kopp', visible_text=''):
     return {'label': label, 'category': 'Annet', 'description': '', 'quantity': None,
             'brand': '', 'model': '', 'visible_text': visible_text, 'confidence': None,
@@ -190,7 +196,8 @@ class DiagnosticLogTests(unittest.TestCase):
         self.assertEqual(prefix, 'model_overview_parse')
         with self.assertRaises(json.JSONDecodeError):
             json.loads(line)  # Avoid the observed empty bare-JSON log message.
-        return json.loads(metadata)
+        self.assertNotRegex(metadata, r'[{}\[\]"]')
+        return parsed_metadata(line)
 
     def test_allowlist_and_unknown_exception_privacy(self):
         codes = ('invalid_model_json_size', 'model_records_after_done',
@@ -250,7 +257,7 @@ class DiagnosticLogTests(unittest.TestCase):
             with patch('engine.ModelEngine', return_value=model), contextlib.redirect_stdout(output):
                 engine.child_main(connection, {})
         connection.send.assert_called_with({'kind': 'error', 'code': 'invalid_model_output'})
-        events = [json.loads(line.split(' ', 1)[1]) for line in output.getvalue().splitlines()
+        events = [parsed_metadata(line) for line in output.getvalue().splitlines()
                   if line.startswith('model_overview_parse ')]
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]['code'], 'invalid_model_record')
@@ -286,7 +293,7 @@ class DiagnosticLogTests(unittest.TestCase):
     def test_diagnostic_construction_and_serialization_failures_are_isolated(self):
         self.check_logging_failure(lambda: patch.object(contract.ProposalParseDiagnostics,
             'log_fields', side_effect=RuntimeError(SECRET)))
-        self.check_logging_failure(lambda: patch('engine.json.dumps', side_effect=RuntimeError(SECRET)))
+        self.check_logging_failure(lambda: patch('engine._metadata_fields', side_effect=RuntimeError(SECRET)))
 
     def test_process_control_exceptions_are_not_suppressed(self):
         with patch('engine.print', create=True, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):

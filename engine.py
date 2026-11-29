@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -77,6 +76,11 @@ def generation_finish_reason(last_token: int | None, eos_token_id: Any,
     return "stopped"
 
 
+def _metadata_fields(event: dict[str, str | int | float]) -> str:
+    """Format internally constructed, fixed-name scalar metadata without JSON."""
+    return " ".join(f"{key}={value}" for key, value in event.items())
+
+
 def log_overview_parse(diagnostics: ProposalParseDiagnostics, finish_reason: str,
                        *, complete: bool = False, error: ContractError | None = None) -> None:
     """Best-effort operational metadata, never model text or exception strings."""
@@ -93,9 +97,9 @@ def log_overview_parse(diagnostics: ProposalParseDiagnostics, finish_reason: str
         event = {"event": "model_overview_parse", "code": code, "finish_reason": reason,
                  "outcome": "error" if error is not None else "complete" if complete else "partial",
                  **diagnostics.log_fields()}
-        # Bare JSON metadata appeared blank in the observed endpoint log UI.
-        # Prefix it like the readable operational text logs; retain JSON data.
-        print("model_overview_parse " + json.dumps(event), flush=True)
+        # Both bare and prefixed JSON appeared blank in the endpoint log UI.
+        # Use the key=value form of the observed readable startup metadata.
+        print("model_overview_parse " + _metadata_fields(event), flush=True)
     except Exception:
         pass  # Logging failure must not change acceptance or repeat inference.
 
@@ -175,7 +179,7 @@ class ModelEngine:
         usage[f"{stage}_time_limits"] = usage.get(f"{stage}_time_limits", 0) + int(reason == "time_limit")
         usage[f"{stage}_token_limits"] = usage.get(f"{stage}_token_limits", 0) + int(reason == "token_limit")
         # No image/model text, IDs, URLs, credentials or raw exceptions in logs.
-        print("model_generation " + json.dumps({"event": "model_generation", "stage": stage, "finish_reason": reason,
+        print("model_generation " + _metadata_fields({"event": "model_generation", "stage": stage, "finish_reason": reason,
                           "seconds": round(elapsed, 3), "input_tokens": input_tokens,
                           "output_tokens": output_tokens}), flush=True)
         result = self.vlm_processor.batch_decode(

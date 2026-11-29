@@ -121,7 +121,9 @@ class GenerationTests(unittest.TestCase):
         self.assertNotIn('private', log.getvalue() + repr(result))
         prefix, metadata = log.getvalue().split(' ', 1)
         self.assertEqual(prefix, 'model_generation')
-        self.assertEqual(json.loads(metadata)['output_tokens'], 2)
+        fields = dict(part.split('=', 1) for part in metadata.split())
+        self.assertEqual(fields['output_tokens'], '2')
+        self.assertNotRegex(metadata, r'[{}\[\]"]')
         with self.assertRaises(json.JSONDecodeError):
             json.loads(log.getvalue())  # Console rendering is verified separately.
         self.assertEqual(usage['overview_time_limits'], 1)

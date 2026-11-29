@@ -1,0 +1,11 @@
+# V2-01 implementation report
+
+Base: standalone `2ai-no/runpod-worker` commit `8394e824a738ffa3290b8f45d60eb0c21f3fc63d` (PR #5); branch `fix/instance-association`. Local source only, not a release.
+
+Association now attaches a box only when one observation with quantity unknown or one has exactly one matching detector result. Otherwise it retains each original observation unboxed, with explicit association uncertainty. This deliberately forgoes boxes for ambiguous groups and counts; it neither copies another observation's name, OCR, brand or description nor adds duplicate generic detections. Crop verification remains confined to its selected object, and a changed label loses the old detector score. Association no longer truncates before the existing output limit can issue its warning. The JSON-line generation, final marker, partial-result behavior, v1 contract, model pins, resource limits, callback and retry behavior are unchanged.
+
+Changed source/test files for explicit Sakora vendor synchronization: `engine.py`, `contract.py`, `tests/test_contract.py`, `tests/test_association.py`. The report is standalone-only. The app copy was inspected against the standalone base: shared distribution files matched; standalone repository metadata/workflows and the app's `SOURCE.md` differ by design. Integrator must update the app source record to the immutable commit and regenerate and test its ZIP explicitly after review.
+
+Validation: `python -m unittest discover -s tests -v`: 65 tests passed, including PR #5 generation tests and synthetic association, OCR, groups, mismatched counts, crop, query isolation and 80-object boundary tests. Docker CLI was unavailable, so the Docker test target was not run. No GPU inference, publication, endpoint change, or paid job was performed. CPU fixtures do not establish inference quality or GPU compatibility.
+
+Review correction: detection deduplication reports whether its 80-box cap omitted a unique box. A capped pass or deadline-interrupted pass marks detection incomplete, preventing all box associations and preserving a warning. Tests exercise an 81st unique box of the relevant class and an interrupted tiled pass. This conservative policy may leave otherwise valid boxes unused.

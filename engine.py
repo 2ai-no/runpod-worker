@@ -12,7 +12,7 @@ from PIL import Image
 
 from contract import (
     CATEGORIES, DINO_MODEL, DINO_REVISION, MAX_OBJECTS, QWEN_MODEL, QWEN_REVISION,
-    ContractError, build_output, deduplicate_detections, grounding_label,
+    ContractError, ProposalParseDiagnostics, build_output, deduplicate_detections, grounding_label,
     normalized_bbox, parse_model_json, parse_proposal_records, sanitize_object,
 )
 
@@ -75,6 +75,29 @@ def generation_finish_reason(last_token: int | None, eos_token_id: Any,
     if elapsed >= seconds:
         return "time_limit"
     return "stopped"
+
+
+def log_overview_parse(diagnostics: ProposalParseDiagnostics, finish_reason: str,
+                       *, complete: bool = False, error: ContractError | None = None) -> None:
+    """Best-effort operational metadata, never model text or exception strings."""
+    try:
+        allowed_codes = {"invalid_model_json_size", "model_records_after_done",
+                         "invalid_model_record", "incomplete_model_records"}
+        code = "ok"
+        if error is not None:
+            candidate = error.args[0] if error.args else None
+            code = candidate if type(candidate) is str and candidate in allowed_codes else "other_contract_error"
+        reason = finish_reason if type(finish_reason) is str and finish_reason in {
+            "eos", "time_limit", "token_limit", "stopped",
+        } else "unknown"
+        event = {"event": "model_overview_parse", "code": code, "finish_reason": reason,
+                 "outcome": "error" if error is not None else "complete" if complete else "partial",
+                 **diagnostics.log_fields()}
+        # Bare JSON metadata appeared blank in the observed endpoint log UI.
+        # Prefix it like the readable operational text logs; retain JSON data.
+        print("model_overview_parse " + json.dumps(event), flush=True)
+    except Exception:
+        pass  # Logging failure must not change acceptance or repeat inference.
 
 
 class ModelEngine:
@@ -152,7 +175,7 @@ class ModelEngine:
         usage[f"{stage}_time_limits"] = usage.get(f"{stage}_time_limits", 0) + int(reason == "time_limit")
         usage[f"{stage}_token_limits"] = usage.get(f"{stage}_token_limits", 0) + int(reason == "token_limit")
         # No image/model text, IDs, URLs, credentials or raw exceptions in logs.
-        print(json.dumps({"event": "model_generation", "stage": stage, "finish_reason": reason,
+        print("model_generation " + json.dumps({"event": "model_generation", "stage": stage, "finish_reason": reason,
                           "seconds": round(elapsed, 3), "input_tokens": input_tokens,
                           "output_tokens": output_tokens}), flush=True)
         result = self.vlm_processor.batch_decode(
@@ -176,7 +199,7 @@ class ModelEngine:
         return result
 
     def detect(self, image: Image.Image, queries: list[str], deadline: float,
-               usage: dict[str, int | float], notices: list[str]) -> list[dict[str, Any]]:
+               usage: dict[str, int | float], notices: list[str]) -> tuple[list[dict[str, Any]], bool]:
         found: list[dict[str, Any]] = []
         # Batch size and query count bound detector text length and pass count.
         selected = queries[:24]
@@ -188,7 +211,10 @@ class ModelEngine:
             for start in range(0, len(selected), 8):
                 if time.monotonic() + 7 >= deadline:
                     notices.append("Tidsgrensen begrenset lokaliseringen. Kontroller små og delvis skjulte objekter.")
-                    return deduplicate_detections(found)
+                    boxes, capped = deduplicate_detections(found)
+                    if capped:
+                        notices.append("Lokalisering er begrenset til 80 rammer. Ingen sikker kobling er gjort; kontroller hele bildet.")
+                    return boxes, False
                 batch = selected[start:start + 8]
                 literal_labels = ". ".join(batch) + "."
                 inputs = self.detector_processor(
@@ -221,10 +247,14 @@ class ModelEngine:
                         found.append({"query": candidates[0], "bbox": bbox, "score": float(score.item())})
                 usage["detector_calls"] += 1
                 del inputs, raw, result
-        return deduplicate_detections(found)
+        boxes, capped = deduplicate_detections(found)
+        if capped:
+            notices.append("Lokalisering er begrenset til 80 rammer. Ingen sikker kobling er gjort; kontroller hele bildet.")
+        return boxes, not capped
 
     @staticmethod
-    def associate(proposals: list[dict[str, Any]], detections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def associate(proposals: list[dict[str, Any]], detections: list[dict[str, Any]],
+                  *, detection_complete: bool = True) -> list[dict[str, Any]]:
         by_query: dict[str, list[dict[str, Any]]] = defaultdict(list)
         detected: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for p in proposals:
@@ -234,23 +264,21 @@ class ModelEngine:
         result = []
         for query, members in by_query.items():
             boxes = detected.get(query, [])
-            if not boxes:
+            if not detection_complete or len(members) != 1 or len(boxes) != 1 or members[0]["quantity"] not in (None, 1):
                 for member in members:
                     obj = dict(member)
-                    obj["uncertainty"] = (obj["uncertainty"] + " Ingen sikker ramme; identifikasjon og antall må kontrolleres.").strip()
+                    obj["uncertainty"] = (obj["uncertainty"] + " Ingen sikker kobling til ramme; identifikasjon og antall må kontrolleres.").strip()
                     result.append(obj)
                 continue
-            for detection in boxes:
-                if len(members) == len(boxes) == 1 and members[0]["quantity"] in (None, 1):
-                    obj = dict(members[0])
-                else:
-                    # Different instances of the same class cannot inherit a
-                    # neighbour's brand, OCR, model or appearance description.
-                    obj = sanitize_object({"label": members[0]["label"], "category": members[0]["category"]})
-                obj.update({"bbox": detection["bbox"], "confidence": detection["score"], "_query": query})
-                obj["uncertainty"] = (obj["uncertainty"] + " Automatisk lokalisert; kontroller gjenstand, ramme og antall.").strip()
-                result.append(obj)
-        return result[:MAX_OBJECTS]
+            # A detector query identifies a class, not a particular instance.
+            # Only a single observation and single detection can be associated.
+            obj = dict(members[0])
+            detection = boxes[0]
+            obj.update({"bbox": detection["bbox"], "confidence": detection["score"], "_query": query})
+            obj["uncertainty"] = (obj["uncertainty"] + " Automatisk lokalisert; kontroller gjenstand, ramme og antall.").strip()
+            result.append(obj)
+        # Let build_output apply its limit and emit the corresponding warning.
+        return result
 
     def verify_crops(self, image: Image.Image, objects: list[dict[str, Any]], deadline: float,
                      usage: dict[str, int | float], notices: list[str]) -> list[dict[str, Any]]:
@@ -314,12 +342,17 @@ class ModelEngine:
             image, OVERVIEW_PROMPT, tokens=self.settings["max_new_tokens"],
             seconds=min(95.0, seconds - 12), usage=usage, stage="overview",
         )
+        diagnostics = ProposalParseDiagnostics()
         try:
-            proposals, complete = parse_proposal_records(generated.text, interrupted=generated.interrupted)
+            proposals, complete = parse_proposal_records(
+                generated.text, interrupted=generated.interrupted, diagnostics=diagnostics,
+            )
         except ContractError as exc:
+            log_overview_parse(diagnostics, generated.finish_reason, error=exc)
             if str(exc) == "incomplete_model_records" and generated.interrupted:
                 raise ContractError("model_output_" + generated.finish_reason) from None
             raise
+        log_overview_parse(diagnostics, generated.finish_reason, complete=complete)
         usage["overview_complete"] = int(complete)
         usage["overview_objects"] = len(proposals)
         print(f"model_overview objects={len(proposals)} complete={int(complete)}", flush=True)
@@ -331,8 +364,8 @@ class ModelEngine:
         if self.detector is not None and proposals:
             progress("detecting")
             queries = list(dict.fromkeys(p["_query"] for p in proposals if p["_query"]))
-            detections = self.detect(image, queries, deadline - 4, usage, notices)
-            objects = self.associate(proposals, detections)
+            detections, detection_complete = self.detect(image, queries, deadline - 4, usage, notices)
+            objects = self.associate(proposals, detections, detection_complete=detection_complete)
             if self.settings["verify_crops"]:
                 progress("describing")
                 objects = self.verify_crops(image, objects, deadline - 2, usage, notices)

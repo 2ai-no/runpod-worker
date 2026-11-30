@@ -55,7 +55,7 @@ class RecordTests(unittest.TestCase):
                 parse_proposal_records(DONE + '\n' + tail, interrupted=True)
 
     def test_limits_and_nonfinite_numbers(self):
-        for text in (RECORD * MAX_JSON_BYTES, '\n'.join([RECORD] * 41 + [DONE]),
+        for text in (RECORD * MAX_JSON_BYTES,
                      RECORD + '\n{"quantity":Infinity}', RECORD + '\n{"quantity":NaN'):
             with self.assertRaises(ContractError):
                 parse_proposal_records(text, interrupted=True)

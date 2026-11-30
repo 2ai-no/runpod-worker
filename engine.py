@@ -10,7 +10,7 @@ from typing import Any, Callable
 from PIL import Image
 
 from contract import (
-    CATEGORIES, DINO_MODEL, DINO_REVISION, MAX_OBJECTS, QWEN_MODEL, QWEN_REVISION,
+    CATEGORIES, DINO_MODEL, DINO_REVISION, MAX_OBJECTS, MAX_OVERVIEW_OBJECTS, QWEN_MODEL, QWEN_REVISION,
     ContractError, ProposalParseDiagnostics, build_output, deduplicate_detections, grounding_label,
     normalized_bbox, parse_model_json, parse_proposal_records, sanitize_object,
 )
@@ -91,6 +91,8 @@ def log_overview_parse(diagnostics: ProposalParseDiagnostics, finish_reason: str
         if error is not None:
             candidate = error.args[0] if error.args else None
             code = candidate if type(candidate) is str and candidate in allowed_codes else "other_contract_error"
+        elif type(diagnostics.omitted_objects) is int and diagnostics.omitted_objects > 0:
+            code = "overview_object_limit"
         reason = finish_reason if type(finish_reason) is str and finish_reason in {
             "eos", "time_limit", "token_limit", "stopped",
         } else "unknown"
@@ -359,10 +361,14 @@ class ModelEngine:
         log_overview_parse(diagnostics, generated.finish_reason, complete=complete)
         usage["overview_complete"] = int(complete)
         usage["overview_objects"] = len(proposals)
+        usage["overview_object_limits"] = int(diagnostics.omitted_objects > 0)
+        usage["overview_omitted_objects"] = diagnostics.omitted_objects
         print(f"model_overview objects={len(proposals)} complete={int(complete)}", flush=True)
-        if not complete:
-            notices.append("Analysen er ufullstendig fordi modellens tids- eller tokengrense ble nådd. Bare ferdige forslag er beholdt; flere gjenstander kan mangle. Kontroller hele bildet og legg til manglende gjenstander manuelt.")
-        if len(proposals) == 40:
+        if not complete and generated.interrupted:
+            notices.append("Modellens tids- eller tokengrense ble nådd. Analysen er ufullstendig; bare ferdige forslag er beholdt. Flere gjenstander kan mangle. Kontroller hele bildet og legg til manglende gjenstander manuelt.")
+        if diagnostics.omitted_objects:
+            notices.append("Oversikten er ufullstendig og begrenset til 40 observasjoner. Flere forslag fra modellen er utelatt. Kontroller hele bildet og legg til manglende gjenstander manuelt.")
+        elif len(proposals) == MAX_OVERVIEW_OBJECTS:
             notices.append("Oversikten er begrenset til 40 observasjoner. Kontroller bildet for flere gjenstander.")
         objects = proposals
         if self.detector is not None and proposals:

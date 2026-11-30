@@ -25,6 +25,7 @@ MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_INPUT_PIXELS = 20_000_000
 MAX_IMAGE_SIDE = 2560
 MAX_OBJECTS = 80
+MAX_OVERVIEW_OBJECTS = 40
 MAX_JSON_BYTES = 96 * 1024
 CATEGORIES = (
     "Møbler", "Elektronikk", "Klær og tekstiler", "Kjøkkenutstyr", "Verktøy",
@@ -45,9 +46,11 @@ class ProposalParseDiagnostics:
     """Counters only; no generated content or exceptions are retained.
 
     decoded_json_records counts JSON values decoded before validation, including
-    the done marker and invalid shapes. validated_objects counts accepted object
-    records only. line_index is the last visited 1-based physical line (0 before
-    iteration); line_count includes blank lines, as returned by str.splitlines.
+    the done marker and invalid shapes. validated_objects counts field-validated
+    object records, including omitted_objects beyond the retained overview cap.
+    These counters do not establish visual correctness. line_index is the last
+    visited 1-based physical line (0 before iteration); line_count includes blank
+    lines, as returned by str.splitlines.
     Counts describe progress up to the first failure, not the unparsed remainder.
     response_bytes saturates at MAX_JSON_BYTES + 1 to indicate an oversized reply;
     line counts are 0 when size validation stops parsing before line inspection.
@@ -57,10 +60,11 @@ class ProposalParseDiagnostics:
     line_index: int = 0
     decoded_json_records: int = 0
     validated_objects: int = 0
+    omitted_objects: int = 0
 
     def reset(self) -> None:
         self.response_bytes = self.line_count = self.line_index = 0
-        self.decoded_json_records = self.validated_objects = 0
+        self.decoded_json_records = self.validated_objects = self.omitted_objects = 0
 
     def log_fields(self) -> dict[str, int]:
         def bounded(value: int, limit: int) -> int:
@@ -72,8 +76,9 @@ class ProposalParseDiagnostics:
             "response_bytes": bounded(self.response_bytes, MAX_JSON_BYTES + 1),
             "line_count": bounded(self.line_count, MAX_JSON_BYTES + 1),
             "line_index": bounded(self.line_index, MAX_JSON_BYTES + 1),
-            "decoded_json_records": bounded(self.decoded_json_records, 41),
-            "validated_objects": bounded(self.validated_objects, 40),
+            "decoded_json_records": bounded(self.decoded_json_records, MAX_JSON_BYTES + 1),
+            "validated_objects": bounded(self.validated_objects, MAX_JSON_BYTES + 1),
+            "omitted_objects": bounded(self.omitted_objects, MAX_JSON_BYTES + 1),
         }
 
 
@@ -286,8 +291,10 @@ def parse_proposal_records(text: str, *, interrupted: bool = False,
                            diagnostics: ProposalParseDiagnostics | None = None) -> tuple[list[dict[str, Any]], bool]:
     """Read independent JSON records, never repair an unfinished JSON object.
 
-    A final {"done":true} record marks a finished overview. Only a generation
-    limit permits retaining earlier complete records without that marker.
+    A final {"done":true} record is required unless generation was interrupted.
+    Retain at most MAX_OVERVIEW_OBJECTS observations, but still validate every
+    subsequent record: the cap must not hide malformed or misplaced records.
+    Omitting valid excess observations always makes the result incomplete.
     """
     counts = diagnostics if diagnostics is not None else ProposalParseDiagnostics()
     counts.reset()
@@ -321,17 +328,20 @@ def parse_proposal_records(text: str, *, interrupted: bool = False,
         if raw == {"done": True} and isinstance(raw.get("done"), bool):
             complete = True
             continue
-        if not isinstance(raw, dict) or "done" in raw or len(result) >= 40:
+        if not isinstance(raw, dict) or "done" in raw:
             raise ContractError("invalid_model_record")
         item = sanitize_object(raw)
         if item is None:
             raise ContractError("invalid_model_record")
+        counts.validated_objects += 1
+        if len(result) >= MAX_OVERVIEW_OBJECTS:
+            counts.omitted_objects += 1
+            continue
         item["_query"] = grounding_label(raw.get("grounding_label"))
         result.append(item)
-        counts.validated_objects += 1
     if not complete and not (interrupted and result):
         raise ContractError("incomplete_model_records")
-    return result, complete
+    return result, complete and counts.omitted_objects == 0
 
 
 def build_output(image_id: str, objects: list[dict[str, Any]], warnings_: list[str],

@@ -1,4 +1,4 @@
-"""Synthetic before/after fixtures for the published 8394e82 parser contract.
+"""Published error fixtures plus the explicit bounded-overview partial exception.
 
 These fixtures exercise format handling; they are not the production response.
 """
@@ -21,7 +21,8 @@ SECRET = 'SYNTHETIC_PRIVATE_VALUE_123456'
 
 def parsed_metadata(line):
     fields = dict(part.split('=', 1) for part in line.split(' ', 1)[1].split())
-    counters = {'response_bytes', 'line_count', 'line_index', 'decoded_json_records', 'validated_objects'}
+    counters = {'response_bytes', 'line_count', 'line_index', 'decoded_json_records',
+                'validated_objects', 'omitted_objects'}
     return {key: int(value) if key in counters else value for key, value in fields.items()}
 
 
@@ -51,7 +52,7 @@ def acceptance_fixtures():
         ('fence', '```json\n' + RECORD + '\n' + DONE + '\n```', False, 'invalid_model_record'),
         ('invalid_middle', RECORD + '\n{"label":}\n' + DONE, False, 'invalid_model_record'),
         ('missing_label', RECORD + '\n{"description":"' + SECRET + '"}', False, 'invalid_model_record'),
-        ('too_many', '\n'.join([RECORD] * 41), True, 'invalid_model_record'),
+        ('too_many', '\n'.join([RECORD] * 41), True, ([expected_object()] * 40, False)),
         ('oversized', 'x' * (contract.MAX_JSON_BYTES + 1), True, 'invalid_model_json_size'),
         ('deep', '[' * 2000 + '0' + ']' * 2000, True, 'invalid_model_record'),
         ('nonstring', None, False, 'invalid_model_json_size'),
@@ -83,7 +84,7 @@ def acceptance_fixtures():
 
 class PublishedAcceptanceFixtures(unittest.TestCase):
     def test_published_acceptance_and_exact_errors(self):
-        # Run unchanged before and after the diagnostics patch on 8394e82.
+        # Only valid excess records gain capped partial acceptance in this patch.
         for name, text, interrupted, expected in acceptance_fixtures():
             with self.subTest(case=name):
                 if isinstance(expected, str):
@@ -117,6 +118,8 @@ class PublishedAcceptanceFixtures(unittest.TestCase):
                             self.assertEqual(output['usage'], {'input_tokens': 0, 'output_tokens': 0,
                                 'vlm_calls': 0, 'detector_calls': 0, 'crops_verified': 0,
                                 'overview_complete': int(complete), 'overview_objects': len(objects),
+                                'overview_object_limits': int(name == 'too_many'),
+                                'overview_omitted_objects': int(name == 'too_many'),
                                 'analysis_ms': 0, 'analysis_width': 8, 'analysis_height': 8})
                             self.assertEqual(any('ufullstendig' in s for s in output['warnings']), not complete)
                     model.describe.assert_called_once()
@@ -130,7 +133,8 @@ class ParseDiagnosticsTests(unittest.TestCase):
         with self.assertRaises(contract.ContractError):
             contract.parse_proposal_records(RECORD + '\n{}\n' + DONE, diagnostics=counts)
         self.assertEqual(counts.log_fields(), {'response_bytes': len((RECORD + '\n{}\n' + DONE).encode()),
-            'line_count': 3, 'line_index': 2, 'decoded_json_records': 2, 'validated_objects': 1})
+            'line_count': 3, 'line_index': 2, 'decoded_json_records': 2, 'validated_objects': 1,
+            'omitted_objects': 0})
         # A done marker is decoded JSON, never an inventory object.
         contract.parse_proposal_records(DONE, diagnostics=counts)
         self.assertEqual((counts.decoded_json_records, counts.validated_objects), (1, 0))
@@ -158,7 +162,8 @@ class ParseDiagnosticsTests(unittest.TestCase):
         with self.assertRaises(contract.ContractError):
             contract.parse_proposal_records('x' * (contract.MAX_JSON_BYTES * 2), diagnostics=counts)
         self.assertEqual(counts.log_fields(), {'response_bytes': contract.MAX_JSON_BYTES + 1,
-            'line_count': 0, 'line_index': 0, 'decoded_json_records': 0, 'validated_objects': 0})
+            'line_count': 0, 'line_index': 0, 'decoded_json_records': 0, 'validated_objects': 0,
+            'omitted_objects': 0})
         with self.assertRaises(contract.ContractError):
             contract.parse_proposal_records(None, diagnostics=counts)
         self.assertTrue(all(value == 0 for value in counts.log_fields().values()))
@@ -172,18 +177,22 @@ class ParseDiagnosticsTests(unittest.TestCase):
         self.assertTrue(all(type(value) is int for value in vars(counts).values()))
         self.assertNotIn(SECRET, repr(counts))
 
-    def test_record_limit_distinguishes_41_decoded_from_40_validated(self):
+    def test_record_limit_distinguishes_validated_from_retained(self):
         counts = contract.ProposalParseDiagnostics()
-        with self.assertRaises(contract.ContractError):
-            contract.parse_proposal_records('\n'.join([RECORD] * 41), diagnostics=counts)
-        self.assertEqual((counts.decoded_json_records, counts.validated_objects), (41, 40))
+        result, complete = contract.parse_proposal_records(
+            '\n'.join([RECORD] * 41), interrupted=True, diagnostics=counts)
+        self.assertEqual((len(result), complete), (40, False))
+        self.assertEqual((counts.decoded_json_records, counts.validated_objects, counts.omitted_objects),
+                         (41, 41, 1))
 
     def test_log_boundary_clamps_fields_and_ignores_dynamic_keys(self):
         counts = contract.ProposalParseDiagnostics(response_bytes=10 ** 100, line_count=-3,
-            line_index=SECRET, decoded_json_records=True, validated_objects=1000)
+            line_index=SECRET, decoded_json_records=True, validated_objects=10 ** 100,
+            omitted_objects=SECRET)
         counts.untrusted_dynamic_key = SECRET
         self.assertEqual(counts.log_fields(), {'response_bytes': contract.MAX_JSON_BYTES + 1,
-            'line_count': 0, 'line_index': 0, 'decoded_json_records': 0, 'validated_objects': 40})
+            'line_count': 0, 'line_index': 0, 'decoded_json_records': 0,
+            'validated_objects': contract.MAX_JSON_BYTES + 1, 'omitted_objects': 0})
 
 
 class DiagnosticLogTests(unittest.TestCase):
@@ -222,7 +231,7 @@ class DiagnosticLogTests(unittest.TestCase):
 
     def test_every_fixture_logs_only_fixed_schema_and_bounded_metadata(self):
         fixed_keys = {'event', 'code', 'finish_reason', 'outcome', 'response_bytes', 'line_count',
-                      'line_index', 'decoded_json_records', 'validated_objects'}
+                      'line_index', 'decoded_json_records', 'validated_objects', 'omitted_objects'}
         for name, text, interrupted, expected in acceptance_fixtures():
             with self.subTest(case=name):
                 counts = contract.ProposalParseDiagnostics()
@@ -236,7 +245,7 @@ class DiagnosticLogTests(unittest.TestCase):
                 else:
                     event = self.logged(counts, reason, complete=complete)
                     self.assertEqual(event['outcome'], 'complete' if complete else 'partial')
-                    self.assertEqual(event['code'], 'ok')
+                    self.assertEqual(event['code'], 'overview_object_limit' if name == 'too_many' else 'ok')
                 self.assertEqual(set(event), fixed_keys)
                 self.assertNotIn(SECRET, json.dumps(event))
                 for key, value in counts.log_fields().items():
